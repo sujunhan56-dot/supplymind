@@ -55,7 +55,7 @@ def seed(session: Session, base_date: dt.date = BASE_DATE) -> dict:
     mat("M100", "动力电池包", "semi", lead=7)
     mat("M110", "电池模组", "semi", lead=5)
     mat("M001", "三元锂电芯 21700", "raw", lead=21)
-    mat("M002", "磷酸铁锂电芯（替代）", "raw", lead=14)
+    mat("M002", "磷酸铁锂电芯", "raw", lead=14)
     mat("M120", "BMS 电池管理系统", "raw", lead=28)
     mat("M200", "驱动电机总成", "semi", lead=10)
     mat("M210", "钕铁硼永磁体", "raw", unit="kg", lead=30)

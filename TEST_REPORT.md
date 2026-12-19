@@ -1,10 +1,10 @@
 # 测试报告
 
-最近运行：2026-12-19 SM-013 覆盖率实测，
+最近运行：2026-12-19 SM-014 前端产品化改造，
 `.venv/bin/python -m pytest -q --cov=app --cov-report=term` →
-**155 passed，app 覆盖率 95%**（1264 语句、69 未覆盖；agent 88% 最低，
-models/seed/db 100%）。组成：原 110 + Agent 33 + Dashboard 6 +
-演示/发布就绪 6。pytest-cov 已写入 requirements-dev.txt。
+**159 passed，app 覆盖率 94%**（1389 语句、84 未覆盖；agent 88% 最低，
+models/seed/db 100%）。组成：原 110 + Agent 33 + 界面/读模型 9 +
+演示/发布就绪 7。pytest-cov 已写入 requirements-dev.txt。
 
 重点覆盖：多级展开手算（报废率/单位 kg）、线性缩放、负数量拒绝、
 环检测阻止计算、单位不一致拒绝、MRP 净需求与电芯净缺口手算、
@@ -23,14 +23,20 @@ SM-010 新增覆盖：累计可行性（多动作联合超额）、回滚快照�
 SM-011/012 新增覆盖：Agent 六意图与引擎结果等值断言、中文数字/周
 换算、别名与默认订单假设明示、缺槽位澄清、半个月不假设、不支持问题
 与批准/执行类请求拒绝、方案预览不落库/persist 只存 DRAFT、API 校验；
-Dashboard 双路由 200、五大区块、合成数据与非 React 标注、无外部 CDN、
-executions 端点。另实测 uvicorn+curl 全审批流程（见 DEVLOG）。
+界面双路由 200、无外部 CDN、executions 端点。另实测 uvicorn+curl
+全审批流程（见 DEVLOG）。
 
 SM-013 发布就绪新增覆盖：scripts/demo.py 全闭环数字（200→140、延期
 14 天→64、组合方案→200、执行幂等、回滚精确恢复库存）与 Dockerfile/
 .dockerignore 静态断言（非 root、健康检查；仅静态，未实测 build）；
 compose 与 app 环境变量/端口契约、CI 全套测试配置、README 发布口径
-（合成数据/非 React/镜像未实测/LLM 不算库存）静态守卫。
+（合成数据/非 React/镜像未实测/LLM 不算库存）静态守卫；
+界面截图守卫（PNG 存在、尺寸/体积达标、README 引用不断链）。
 
-剩余目标：真多线程并发压测、Docker 实测与截图（SM-013，
-本环境无 Docker/无头浏览器未验证）。
+SM-014 前端产品化新增覆盖：九模块与异常流程文案、业务界面禁用
+开发者说明文案与全角括号、工作台 KPI 与异常派生数字、物料可用库存、
+采购交付风险、BOM 树毛需求/净需求/依赖路径手算。浏览器实测生成方案
+→校验→提交→切换经理批准→执行→回滚→审计记录，无控制台错误。
+
+剩余目标：真多线程并发压测、Docker 实测（SM-013，
+本环境无 Docker 未验证）。

@@ -8,7 +8,7 @@ Python 引擎计算，规则 Agent 只做意图解析、不算库存/缺口；�
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q          # 期望：155 passed
+.venv/bin/python -m pytest -q          # 期望：159 passed
 .venv/bin/python scripts/demo.py       # 期望输出见下
 .venv/bin/uvicorn app.main:app         # Dashboard http://127.0.0.1:8000/
 ```
@@ -25,10 +25,11 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
    同幂等键重放不重复应用。
 6. 回滚 ROLLED_BACK，库存与执行前快照精确一致，审计日志 5 条。
 
-Dashboard 点击路径：异常总览 KPI/订单表 → BOM 多级依赖 → 生成方案对比
-→ 审批（换 actor 批准）→ 执行 → 执行/回滚记录与审计日志 → Agent 提问框
-试「电芯供应商延期14天」「上海订单缺多少料」「生成处置方案」。
-页面为 FastAPI 静态托管的原生 HTML/JS，非 React（已在页眉与 README 明示）。
+界面点击路径：工作台待处理异常 → 处理 → 异常详情影响分析 → 生成处置
+方案 → 处置方案页校验并提交审批 → 顶栏切换当前用户为供应链经理 →
+批准 → 执行 → 回滚 → 系统审计查看执行记录与审计日志。BOM 管理页可改
+生产数量与工厂展开多级需求。页面为 FastAPI 静态托管的原生 HTML/JS，
+非 React（README 明示，业务界面不放技术说明）。
 
 ## 发布前待验证（当前环境阻塞，不宣称已验证）
 
@@ -36,9 +37,7 @@ Dashboard 点击路径：异常总览 KPI/订单表 → BOM 多级依赖 → 生
       `docker compose up --build`，验证镜像构建、非 root 用户、
       `/health` 健康检查、Dashboard 可访问后，再把 README 的
       「镜像未实测」改为已验证并记录日期/版本。
-- [ ] Dashboard 截图（云端无无头浏览器；2026-12-19 尝试
-      `playwright install chromium` 下载失败）：在有浏览器的环境按上面
-      点击路径截总览/方案对比/审批三张图，存 `docs/screenshots/`，
-      并在 README 引用；截图须保留页眉「合成数据」标注。
+- [x] 界面截图（2026-12-19 产品化改造后重截）：工作台、异常详情、
+      BOM 物料需求、处置方案四张，README 已引用，守卫测试防删除/断链。
 - [ ] GitHub 公开发布：等项目负责人确认后再推送；推送后确认
       GitHub Actions CI 绿（当前 CI 配置已建、未实测）。

@@ -321,25 +321,40 @@ class PlanGenerator:
 
 
 def plan_to_dict(session: Session, plan: Plan) -> dict:
-    materials = {m.id: m.code for m in session.scalars(select(Material))}
-    factories = {f.id: f.code for f in session.scalars(select(Factory))}
+    materials = {m.id: m for m in session.scalars(select(Material))}
+    factories = {f.id: f for f in session.scalars(select(Factory))}
+    purchase_orders = {p.id: p.code for p in session.scalars(select(PurchaseOrder))}
     actions = []
     for a in session.scalars(select(PlanAction).where(
             PlanAction.plan_id == plan.id).order_by(PlanAction.seq)):
+        mat = materials.get(a.material_id)
+        sub = materials.get(a.substitute_id) if a.substitute_id else None
+        src = factories.get(a.from_factory_id) if a.from_factory_id else None
+        dst = factories.get(a.to_factory_id) if a.to_factory_id else None
         actions.append({
             "seq": a.seq, "action_type": a.action_type,
-            "material": materials.get(a.material_id),
-            "substitute": materials.get(a.substitute_id) if a.substitute_id else None,
-            "from_factory": factories.get(a.from_factory_id) if a.from_factory_id else None,
-            "to_factory": factories.get(a.to_factory_id) if a.to_factory_id else None,
+            "material": mat.code if mat else None,
+            "material_name": mat.name if mat else None,
+            "unit": mat.unit if mat else None,
+            "substitute": sub.code if sub else None,
+            "substitute_name": sub.name if sub else None,
+            "from_factory": src.code if src else None,
+            "from_factory_name": src.name if src else None,
+            "to_factory": dst.code if dst else None,
+            "to_factory_name": dst.name if dst else None,
             "purchase_order_id": a.purchase_order_id,
+            "purchase_order_code": purchase_orders.get(a.purchase_order_id),
             "qty": a.qty, "cover_qty": a.cover_qty,
             "unit_cost": a.unit_cost, "total_cost": a.total_cost,
             "detail": json.loads(a.detail or "{}")})
     return {
         "id": plan.id, "code": plan.code, "strategy": plan.strategy,
         "title": plan.title, "status": plan.status, "version": plan.version,
-        "order_id": plan.order_id, "planned_qty": plan.planned_qty,
+        "order_id": plan.order_id,
+        "order_code": plan.order.code if plan.order else None,
+        "factory_code": plan.order.factory.code if plan.order else None,
+        "factory_name": plan.order.factory.name if plan.order else None,
+        "planned_qty": plan.planned_qty,
         "producible_before": plan.producible_before,
         "producible_after": plan.producible_after,
         "total_cost": plan.total_cost, "risk_score": plan.risk_score,

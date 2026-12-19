@@ -95,6 +95,7 @@ class PurchaseOrder(Base):
     unit_price: Mapped[float] = mapped_column(Float, default=0.0)
     supplier: Mapped[Supplier] = relationship()
     material: Mapped[Material] = relationship()
+    factory: Mapped[Factory] = relationship()
 
 
 class ProductionOrder(Base):

@@ -280,3 +280,323 @@ def executions(limit: int = 100, session: Session = Depends(get_session)):
                           "idempotency_key": r.idempotency_key,
                           "created_at": r.created_at.isoformat()}
                          for r in rows]}
+
+
+# ---------- ERP workbench read models ----------
+# Read-only aggregates for the operations UI. Every number below is
+# derived from production orders, inventory, purchase orders, plans and
+# the impact engine; nothing is seeded for display purposes.
+from .models import (  # noqa: E402
+    BomItem, Inventory, ProductionLine, Substitute, Supplier,
+)
+from .seed import BASE_DATE  # noqa: E402
+
+
+def _factory_dict(factory: Factory) -> dict:
+    return {"code": factory.code, "name": factory.name, "city": factory.city}
+
+
+def _order_rows(session: Session) -> list[dict]:
+    analyzer = ImpactAnalyzer(session)
+    rows = []
+    orders = session.scalars(
+        select(ProductionOrder).order_by(ProductionOrder.priority,
+                                         ProductionOrder.due_date))
+    for order in orders:
+        row = {
+            "order_code": order.code,
+            "factory_code": order.factory.code,
+            "factory_name": order.factory.name,
+            "line_code": order.line.code if order.line else None,
+            "line_name": order.line.name if order.line else None,
+            "product_code": order.product.code,
+            "product_name": order.product.name,
+            "planned_qty": order.qty,
+            "due_date": order.due_date.isoformat(),
+            "priority": order.priority,
+            "status": order.status,
+        }
+        if order.status in ("planned", "released"):
+            impact = analyzer.analyze_order(order)
+            row.update({
+                "producible_qty": impact["producible_qty"],
+                "gap_qty": max(0.0, order.qty - impact["producible_qty"]),
+                "at_risk": impact["at_risk"],
+                "leaf_shortages": impact["leaf_shortages"],
+                "shortage_materials": impact["shortage_materials"],
+            })
+        else:
+            row.update({"producible_qty": None, "gap_qty": None,
+                        "at_risk": False, "leaf_shortages": [],
+                        "shortage_materials": []})
+        rows.append(row)
+    return rows
+
+
+def _purchase_rows(session: Session, order_rows: list[dict]) -> list[dict]:
+    # A purchase order is delivery-critical when it arrives after the due
+    # date of an open production order at the same factory that is short
+    # of the purchased material.
+    rows = []
+    for po in session.scalars(select(PurchaseOrder).order_by(PurchaseOrder.eta)):
+        affected = [o for o in order_rows
+                    if o["factory_code"] == po.factory.code
+                    and po.material.code in o["leaf_shortages"]
+                    and po.eta.isoformat() > o["due_date"]]
+        rows.append({
+            "code": po.code,
+            "supplier_code": po.supplier.code,
+            "supplier_name": po.supplier.name,
+            "supplier_reliability": po.supplier.reliability,
+            "factory_code": po.factory.code,
+            "factory_name": po.factory.name,
+            "material_code": po.material.code,
+            "material_name": po.material.name,
+            "unit": po.material.unit,
+            "qty": po.qty,
+            "received_qty": po.qty if po.status == "received" else 0.0,
+            "eta": po.eta.isoformat(),
+            "status": po.status,
+            "unit_price": po.unit_price,
+            "delivery_risk": bool(affected) and po.status == "open",
+            "affected_orders": [o["order_code"] for o in affected],
+        })
+    return rows
+
+
+def _exception_rows(session: Session, order_rows: list[dict],
+                    purchase_rows: list[dict]) -> list[dict]:
+    plans = list(session.scalars(select(Plan)))
+    plan_status_by_order: dict[str, set[str]] = {}
+    for plan in plans:
+        plan_status_by_order.setdefault(plan.order.code, set()).add(plan.status)
+
+    def handling_status(order_code: str) -> str:
+        statuses = plan_status_by_order.get(order_code, set())
+        if "EXECUTED" in statuses:
+            return "已执行"
+        if "PENDING_APPROVAL" in statuses:
+            return "待审批"
+        if "APPROVED" in statuses:
+            return "待执行"
+        if statuses & {"DRAFT", "VALIDATED"}:
+            return "处置中"
+        return "待处理"
+
+    exceptions = []
+    analyzer = ImpactAnalyzer(session)
+    orders = {o.code: o for o in session.scalars(select(ProductionOrder))}
+    for row in order_rows:
+        if not row["at_risk"]:
+            continue
+        impact = analyzer.analyze_order(orders[row["order_code"]])
+        for mat in impact["materials"]:
+            if not mat["is_leaf"] or mat["net_shortage"] <= 0:
+                continue
+            fill = (row["producible_qty"] / row["planned_qty"]
+                    if row["planned_qty"] else 1.0)
+            exceptions.append({
+                "id": f"EXC-{row['order_code']}-{mat['code']}",
+                "type": "物料短缺",
+                "material_code": mat["code"],
+                "material_name": mat["name"],
+                "unit": mat["unit"],
+                "net_shortage": mat["net_shortage"],
+                "order_code": row["order_code"],
+                "factory_code": row["factory_code"],
+                "factory_name": row["factory_name"],
+                "risk_level": "高" if fill < 0.8 else "中",
+                "discovered_date": BASE_DATE.isoformat(),
+                "due_date": row["due_date"],
+                "status": handling_status(row["order_code"]),
+            })
+    for po in purchase_rows:
+        if not po["delivery_risk"]:
+            continue
+        for order_code in po["affected_orders"]:
+            exceptions.append({
+                "id": f"EXC-{po['code']}-{order_code}",
+                "type": "采购到货延迟",
+                "material_code": po["material_code"],
+                "material_name": po["material_name"],
+                "unit": po["unit"],
+                "net_shortage": None,
+                "purchase_order_code": po["code"],
+                "supplier_name": po["supplier_name"],
+                "eta": po["eta"],
+                "order_code": order_code,
+                "factory_code": po["factory_code"],
+                "factory_name": po["factory_name"],
+                "risk_level": "高",
+                "discovered_date": BASE_DATE.isoformat(),
+                "due_date": next(o["due_date"] for o in order_rows
+                                 if o["order_code"] == order_code),
+                "status": handling_status(order_code),
+            })
+    for sub in session.scalars(select(Substitute).where(
+            Substitute.validated.is_(False))):
+        exceptions.append({
+            "id": f"EXC-SUB-{sub.material.code}-{sub.substitute.code}",
+            "type": "替代料未验证",
+            "material_code": sub.material.code,
+            "material_name": sub.material.name,
+            "substitute_code": sub.substitute.code,
+            "substitute_name": sub.substitute.name,
+            "unit": sub.material.unit,
+            "net_shortage": None,
+            "order_code": None,
+            "factory_code": None,
+            "factory_name": "全部工厂",
+            "risk_level": "中",
+            "discovered_date": BASE_DATE.isoformat(),
+            "due_date": None,
+            "status": "待确认",
+        })
+    rank = {"高": 0, "中": 1, "低": 2}
+    exceptions.sort(key=lambda e: (rank[e["risk_level"]], e["id"]))
+    return exceptions
+
+
+@app.get("/workbench")
+def workbench(session: Session = Depends(get_session)):
+    order_rows = _order_rows(session)
+    purchase_rows = _purchase_rows(session, order_rows)
+    exceptions = _exception_rows(session, order_rows, purchase_rows)
+    plans = [plan_to_dict(session, p) for p in session.scalars(
+        select(Plan).order_by(Plan.id.desc()))]
+    pending = [p for p in plans if p["status"] == "PENDING_APPROVAL"]
+    todos = [{
+        "kind": "异常处理", "title": f"{e['type']} {e['material_code']}",
+        "ref": e["id"], "order_code": e["order_code"],
+        "risk_level": e["risk_level"], "status": e["status"],
+    } for e in exceptions if e["status"] in ("待处理", "待确认")]
+    todos += [{
+        "kind": "方案审批", "title": p["title"], "ref": p["code"],
+        "order_code": p["order_code"], "risk_level": "高",
+        "status": "待审批",
+    } for p in pending]
+    return {
+        "business_date": BASE_DATE.isoformat(),
+        "factories": [_factory_dict(f) for f in session.scalars(
+            select(Factory).order_by(Factory.code))],
+        "kpis": {
+            "open_exceptions": len([e for e in exceptions
+                                    if e["status"] != "已执行"]),
+            "shortage_risk_orders": len([o for o in order_rows if o["at_risk"]]),
+            "impacted_orders": len({e["order_code"] for e in exceptions
+                                    if e["order_code"]}),
+            "pending_approvals": len(pending),
+            "late_purchase_orders": len([p for p in purchase_rows
+                                         if p["delivery_risk"]]),
+        },
+        "exceptions": exceptions,
+        "delivery_risks": [o for o in order_rows if o["at_risk"]],
+        "purchase_tracking": [p for p in purchase_rows
+                              if p["status"] == "open"],
+        "todos": todos,
+        "integrity_issues": ImpactAnalyzer(session).integrity_check(),
+    }
+
+
+@app.get("/production-orders")
+def production_orders(session: Session = Depends(get_session)):
+    return {"orders": _order_rows(session)}
+
+
+@app.get("/purchase-orders")
+def purchase_orders(session: Session = Depends(get_session)):
+    return {"purchase_orders": _purchase_rows(session, _order_rows(session))}
+
+
+@app.get("/exceptions")
+def exceptions(session: Session = Depends(get_session)):
+    order_rows = _order_rows(session)
+    return {"exceptions": _exception_rows(
+        session, order_rows, _purchase_rows(session, order_rows))}
+
+
+@app.get("/materials")
+def materials(session: Session = Depends(get_session)):
+    analyzer = ImpactAnalyzer(session)
+    rows = []
+    for mat in session.scalars(select(Material).order_by(Material.code)):
+        inventory = []
+        for inv in session.scalars(select(Inventory).where(
+                Inventory.material_id == mat.id)):
+            inventory.append({
+                "factory_code": inv.factory.code,
+                "factory_name": inv.factory.name,
+                "on_hand": inv.on_hand,
+                "allocated": inv.allocated,
+                "safety_stock": inv.safety_stock,
+                "usable_stock": max(
+                    0.0, inv.on_hand - inv.allocated - inv.safety_stock),
+                "unit": inv.unit,
+            })
+        substitutes = [{
+            "material_code": s.material.code,
+            "substitute_code": s.substitute.code,
+            "substitute_name": s.substitute.name,
+            "ratio": s.ratio,
+            "validated": s.validated,
+        } for s in session.scalars(select(Substitute).where(
+            Substitute.material_id == mat.id))]
+        rows.append({
+            "code": mat.code, "name": mat.name, "kind": mat.kind,
+            "unit": mat.unit, "lead_time_days": mat.lead_time_days,
+            "inventory": inventory,
+            "total_usable_stock": sum(i["usable_stock"] for i in inventory),
+            "substitutes": substitutes,
+            "where_used": analyzer.bom.where_used(mat.id),
+        })
+    return {"materials": rows}
+
+
+@app.get("/bom/{code}/tree")
+def bom_tree(code: str, qty: float = 1.0, factory_code: str = "F-SH",
+             session: Session = Depends(get_session)):
+    root = _material(session, code)
+    if qty < 0:
+        raise HTTPException(422, "数量不能为负")
+    factory = session.scalar(select(Factory).where(Factory.code == factory_code))
+    if factory is None:
+        raise HTTPException(404, f"工厂不存在: {factory_code}")
+    analyzer = ImpactAnalyzer(session)
+    try:
+        analyzer.bom.assert_acyclic()
+    except CycleError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    inventory = {i.material_id: i for i in session.scalars(
+        select(Inventory).where(Inventory.factory_id == factory.id))}
+
+    def node(mat: Material, gross: float, level: int, path: str,
+             qty_per: float | None, scrap_rate: float | None) -> dict:
+        inv = inventory.get(mat.id)
+        usable = (max(0.0, inv.on_hand - inv.allocated - inv.safety_stock)
+                  if inv else 0.0)
+        children = []
+        for item in analyzer.bom.children.get(mat.id, []):
+            child = analyzer.bom.materials.get(item.child_id)
+            if child is None:
+                raise HTTPException(
+                    422, f"BOM 断链: parent={mat.code} child_id={item.child_id}")
+            if item.unit != child.unit:
+                raise HTTPException(
+                    422, f"单位不一致: {child.code} BOM单位={item.unit} "
+                         f"物料单位={child.unit}")
+            child_gross = gross * item.qty_per * (1 + item.scrap_rate)
+            children.append(node(child, child_gross, level + 1,
+                                 f"{path} > {child.code}",
+                                 item.qty_per, item.scrap_rate))
+        return {
+            "code": mat.code, "name": mat.name, "kind": mat.kind,
+            "unit": mat.unit, "level": level, "qty_per": qty_per,
+            "scrap_rate": scrap_rate, "gross_qty": gross,
+            "usable_stock": usable,
+            "net_qty": max(0.0, gross - usable) if level else 0.0,
+            "path": path, "children": children,
+        }
+
+    return {"product": code, "qty": qty, "factory_code": factory_code,
+            "factory_name": factory.name,
+            "tree": node(root, qty, 0, root.code, None, None)}

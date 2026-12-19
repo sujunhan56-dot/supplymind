@@ -3,153 +3,478 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SupplyMind Dashboard — 供应链异常处置（合成数据）</title>
+<title>SupplyMind 供应链异常管理</title>
 <style>
-body{font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:0;background:#f4f6f9;color:#1c2733}
-header{background:#12314e;color:#fff;padding:18px 24px}
-header h1{margin:0;font-size:22px} header p{margin:6px 0 0;opacity:.85;font-size:13px}
-.badge{display:inline-block;background:#f5a623;color:#222;border-radius:4px;padding:1px 8px;font-weight:600}
-main{max-width:1180px;margin:0 auto;padding:18px}
-section{background:#fff;border-radius:10px;padding:16px 18px;margin-bottom:16px;box-shadow:0 1px 4px rgba(0,0,0,.08)}
-h2{margin:0 0 12px;font-size:17px}
+:root{--nav:#16283a;--nav2:#1e364d;--ink:#1f2a36;--muted:#667586;--line:#d9e0e8;--bg:#eef1f4;--panel:#fff;--blue:#1769aa;--blue2:#0f4f82;--red:#b42318;--redbg:#fdf0ef;--amber:#9a5b00;--amberbg:#fff6e5;--green:#177245;--greenbg:#ebf6ef;--graybg:#eef1f4}
+*{box-sizing:border-box}body{margin:0;font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;background:var(--bg);color:var(--ink);font-size:14px}
+a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
+button,input,select{font:inherit}
+button{border:1px solid #b9c6d3;background:#fff;color:var(--ink);padding:5px 12px;border-radius:3px;cursor:pointer;white-space:nowrap}
+button:hover{border-color:var(--blue);color:var(--blue)}
+button.primary{background:var(--blue);border-color:var(--blue);color:#fff}
+button.primary:hover{background:var(--blue2);color:#fff}
+button.danger{color:var(--red);border-color:#e3aaa5}
+button:disabled{opacity:.45;cursor:not-allowed}
+input,select{border:1px solid #b9c6d3;border-radius:3px;padding:5px 8px;background:#fff;color:var(--ink)}
+.layout{display:flex;min-height:100vh}
+aside{width:208px;flex:0 0 208px;background:var(--nav);color:#dbe6f0;display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
+.brand{padding:18px 18px 14px;border-bottom:1px solid rgba(255,255,255,.14)}
+.brand b{font-size:19px;color:#fff;letter-spacing:.2px}
+.brand span{display:block;margin-top:3px;font-size:12px;color:#9fb4c8}
+nav{padding:10px 0;flex:1}
+nav button{display:flex;justify-content:space-between;align-items:center;width:100%;border:0;background:transparent;color:#c8d7e5;text-align:left;padding:10px 18px;border-left:3px solid transparent;border-radius:0}
+nav button:hover{background:var(--nav2);color:#fff}
+nav button.active{background:var(--nav2);color:#fff;border-left-color:#4da3dd}
+.count{background:#314d66;color:#fff;border-radius:9px;min-width:20px;text-align:center;padding:0 6px;font-size:12px;line-height:18px}
+.count.alert{background:var(--red)}
+.sidefoot{padding:14px 18px;border-top:1px solid rgba(255,255,255,.14);font-size:12px;color:#9fb4c8;line-height:1.7}
+main{flex:1;min-width:0}
+.topbar{height:56px;background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:16px;padding:0 22px;position:sticky;top:0;z-index:5}
+.topbar h1{font-size:17px;margin:0;flex:1}
+.topbar label{color:var(--muted);font-size:13px;display:flex;gap:6px;align-items:center}
+.content{padding:18px 22px 34px;max-width:1460px;margin:0 auto}
+.panel{background:var(--panel);border:1px solid var(--line);margin-bottom:16px}
+.panel-head{display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line)}
+.panel-head h2{font-size:15px;margin:0;flex:1}
+.panel-head .hint{color:var(--muted);font-size:12px}
+.toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid var(--line);background:#f8fafc}
+.toolbar label{color:var(--muted);display:flex;gap:6px;align-items:center}
+.tablewrap{overflow-x:auto}
 table{border-collapse:collapse;width:100%;font-size:13px}
-th,td{border-bottom:1px solid #e5eaf0;padding:6px 8px;text-align:left;vertical-align:top}
-th{background:#eef3f8}
-.kpis{display:flex;gap:12px;flex-wrap:wrap}
-.kpi{flex:1;min-width:150px;background:#eef3f8;border-radius:8px;padding:12px}
-.kpi b{font-size:24px;display:block}
-.risk{color:#c0392b;font-weight:700}.ok{color:#1e8449;font-weight:700}
-button{background:#1668b4;color:#fff;border:0;border-radius:6px;padding:6px 12px;cursor:pointer;margin:2px}
-button:disabled{background:#9db8cc;cursor:not-allowed}
-button.ghost{background:#eef3f8;color:#12314e}
-input,select{padding:6px 8px;border:1px solid #c4d0dc;border-radius:6px}
-#msg{white-space:pre-wrap;background:#fffbe6;border:1px solid #f0d98c;border-radius:8px;padding:10px;display:none;margin-bottom:16px;font-size:13px}
-.small{font-size:12px;color:#5b6b7a}.indent{color:#5b6b7a}
+th,td{border-bottom:1px solid #e4e9ef;padding:8px 12px;text-align:left;vertical-align:middle;white-space:nowrap}
+th{background:#f3f6f9;color:#435468;font-weight:600}
+tbody tr:hover{background:#f7fafc}
+td.wrap{white-space:normal;min-width:170px;line-height:1.55}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+th.num{text-align:right}
+.muted{color:var(--muted)}.small{font-size:12px}
+.tag{display:inline-block;padding:1px 8px;border-radius:2px;font-size:12px;line-height:19px;border:1px solid transparent}
+.tag.red{color:var(--red);background:var(--redbg);border-color:#f0c7c3}
+.tag.amber{color:var(--amber);background:var(--amberbg);border-color:#ecd29d}
+.tag.green{color:var(--green);background:var(--greenbg);border-color:#bcdcc9}
+.tag.blue{color:var(--blue2);background:#eaf3fb;border-color:#bfd9ee}
+.tag.gray{color:#526273;background:var(--graybg);border-color:#d4dce4}
+.kpis{display:grid;grid-template-columns:repeat(5,1fr);background:#fff;border:1px solid var(--line);margin-bottom:16px}
+.kpi{padding:14px 18px;border-right:1px solid var(--line)}
+.kpi:last-child{border-right:0}
+.kpi span{display:block;color:var(--muted);font-size:13px}
+.kpi b{display:block;font-size:27px;line-height:1.35;font-weight:600}
+.kpi em{font-style:normal;color:var(--muted);font-size:12px}
+.kpi.alert b{color:var(--red)}
+.grid2{display:grid;grid-template-columns:1.4fr 1fr;gap:16px;align-items:start}
+.grid2 .panel{margin-bottom:0}
+.stack{display:grid;gap:16px}
+.empty{padding:26px;text-align:center;color:var(--muted)}
+.msg{display:none;padding:10px 14px;margin-bottom:14px;border:1px solid #bcdcc9;background:var(--greenbg);color:#14532d}
+.msg.error{border-color:#f0c7c3;background:var(--redbg);color:var(--red)}
+.steps{display:flex;background:#fff;border:1px solid var(--line);margin-bottom:16px;overflow-x:auto}
+.step{flex:1;min-width:118px;padding:11px 8px;text-align:center;color:var(--muted);border-right:1px solid var(--line);position:relative}
+.step:last-child{border-right:0}
+.step i{display:inline-flex;width:21px;height:21px;border-radius:50%;border:1px solid #b9c6d3;align-items:center;justify-content:center;font-style:normal;margin-right:6px;font-size:12px;background:#fff}
+.step.done{color:var(--green)}.step.done i{background:var(--green);border-color:var(--green);color:#fff}
+.step.current{color:var(--blue2);font-weight:600;background:#eaf3fb}.step.current i{border-color:var(--blue);color:var(--blue)}
+.facts{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);border-left:1px solid var(--line)}
+.fact{padding:10px 14px;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
+.fact span{display:block;color:var(--muted);font-size:12px;margin-bottom:3px}
+.fact b{font-weight:600}
+.actions{display:flex;gap:6px;flex-wrap:wrap}
+.tree-toggle{border:0;padding:0 4px;color:var(--blue);background:transparent}
+.indent{display:inline-block}
+.progress{height:6px;background:#e4e9ef;min-width:90px}
+.progress i{display:block;height:100%;background:var(--blue)}
+.progress i.bad{background:var(--red)}
+@media(max-width:980px){.kpis{grid-template-columns:repeat(2,1fr)}.kpi{border-bottom:1px solid var(--line)}.grid2{grid-template-columns:1fr}.facts{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:760px){.layout{display:block}aside{width:auto;height:auto;position:static}.brand{padding:13px 16px}nav{display:flex;overflow-x:auto;padding:0}nav button{width:auto;padding:10px 13px;border-left:0;border-bottom:3px solid transparent}nav button.active{border-bottom-color:#4da3dd}.sidefoot{display:none}.topbar{height:auto;flex-wrap:wrap;padding:10px 14px}.content{padding:14px}.kpis{grid-template-columns:1fr 1fr}}
 </style>
 </head>
 <body>
-<header>
-<h1>SupplyMind — 供应链异常处置 Dashboard</h1>
-<p><span class="badge">合成演示数据</span> 全部数字来自后端确定性引擎（BOM/MRP/方案/审批），无 LLM 参与计算，无需 API Key。
-前端形态：FastAPI 静态托管的原生 HTML/JS 单页（非 React，见 README）。</p>
-</header>
+<div class="layout">
+<aside>
+  <div class="brand"><b>SupplyMind</b><span>供应链异常管理</span></div>
+  <nav id="nav"></nav>
+  <div class="sidefoot">业务日期 <span id="side-date">-</span><br>数据更新 <span id="side-updated">-</span></div>
+</aside>
 <main>
-<div id="msg"></div>
-
-<section id="agent-section">
-<h2>规则 Agent 提问（无 Key）</h2>
-<input id="agent-q" size="46" value="电芯供应商延期14天会有什么影响？">
-<button onclick="askAgent()">提问</button>
-<span class="small">示例：上海订单缺多少料 / 生成处置方案 / EV-X1 生产200台需要哪些物料</span>
-<pre id="agent-a" class="small" style="white-space:pre-wrap"></pre>
-</section>
-
-<section id="overview-section">
-<h2>异常总览</h2>
-<div class="kpis" id="kpis"></div>
-<table><thead><tr><th>订单</th><th>产品</th><th>计划/可产</th><th>交期</th><th>叶子缺口物料</th><th>状态</th></tr></thead>
-<tbody id="orders"></tbody></table>
-<p class="small" id="integrity"></p>
-</section>
-
-<section id="bom-section">
-<h2>BOM 依赖（多级展开，含报废率）</h2>
-<label>产品 <input id="bom-code" value="EV-X1" size="10"></label>
-<label>数量 <input id="bom-qty" type="number" value="200" min="0" style="width:80px"></label>
-<button onclick="loadBom()">展开</button>
-<table><thead><tr><th>层级</th><th>物料</th><th>类型</th><th>毛需求</th><th>依赖路径</th></tr></thead>
-<tbody id="bom"></tbody></table>
-</section>
-
-<section id="plans-section">
-<h2>方案对比与审批管理</h2>
-<label>订单 <input id="plan-order" value="WO-2027-001" size="14"></label>
-<label>操作人 <input id="actor" value="planner" size="12"></label>
-<button onclick="generatePlans()">生成处置方案（保存草稿）</button>
-<button class="ghost" onclick="loadPlans()">刷新方案列表</button>
-<p class="small">审批职责分离：审批人不能与创建人相同，审批时请把操作人改成另一人（如 manager）。
-执行/回滚带幂等键，重复点击不会重复应用。</p>
-<table><thead><tr><th>ID/策略</th><th>状态</th><th>可产 前→后</th><th>成本(元)</th><th>风险</th><th>交期影响</th><th>评分</th><th>动作明细</th><th>操作</th></tr></thead>
-<tbody id="plans"></tbody></table>
-</section>
-
-<section id="records-section">
-<h2>执行 / 回滚记录与审计日志</h2>
-<button class="ghost" onclick="loadRecords()">刷新记录</button>
-<table><thead><tr><th>类型</th><th>方案ID</th><th>操作人</th><th>幂等键</th><th>时间</th></tr></thead>
-<tbody id="executions"></tbody></table>
-<table style="margin-top:12px"><thead><tr><th>审计动作</th><th>实体</th><th>操作人</th><th>详情</th><th>时间</th></tr></thead>
-<tbody id="audit"></tbody></table>
-</section>
+  <div class="topbar">
+    <h1 id="page-title">工作台</h1>
+    <label>工厂 <select id="factory-filter"><option value="">全部工厂</option></select></label>
+    <label>当前用户 <select id="actor">
+      <option value="planner">王敏 · 计划员</option>
+      <option value="manager">李强 · 供应链经理</option>
+    </select></label>
+    <button id="refresh">刷新</button>
+  </div>
+  <div class="content">
+    <div class="msg" id="msg"></div>
+    <div id="view"><div class="panel"><div class="empty">数据加载中</div></div></div>
+  </div>
 </main>
+</div>
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const num=n=>Number(n).toLocaleString("zh-CN",{maximumFractionDigits:2});
-function showMsg(t){const m=$("msg");m.style.display="block";m.textContent=t;}
-async function api(path,opts){const r=await fetch(path,opts);const body=await r.json().catch(()=>({}));
-  if(!r.ok)throw new Error((body.detail||r.status)+"");return body;}
+const num=n=>n===null||n===undefined?"-":Number(n).toLocaleString("zh-CN",{maximumFractionDigits:2});
+const money=n=>"¥"+num(n);
+const pct=n=>num(Number(n)*100)+"%";
+const state={route:"workbench",param:"",factory:"",workbench:null,orders:[],materials:[],purchases:[],plans:[],executions:[],audit:[],integrity:[],impactCache:{},bom:null,bomCollapsed:new Set(),materialQuery:"",materialKind:""};
+const NAV=[["workbench","工作台"],["orders","生产订单"],["materials","物料管理"],["bom","BOM 管理"],["purchases","采购管理"],["exceptions","异常管理"],["plans","处置方案"],["approvals","审批中心"],["audit","系统审计"]];
+const TITLES=Object.fromEntries(NAV);
+const KIND={finished:"成品",semi:"半成品",raw:"原材料"};
+const ORDER_STATUS={planned:"已计划",released:"已下达",done:"已完成",cancelled:"已取消"};
+const PO_STATUS={open:"在途",received:"已到货",cancelled:"已取消"};
+const PLAN_STATUS={DRAFT:"草稿",VALIDATED:"已校验",PENDING_APPROVAL:"待审批",APPROVED:"已批准",EXECUTED:"已执行",ROLLED_BACK:"已回滚",REJECTED:"已驳回"};
+const STRATEGY={substitute:"替代物料",transfer:"跨工厂调拨",expedite:"采购加急",split:"拆分交付",combined:"组合处置"};
+const ACTION_LABEL={validate:"校验",submit:"提交审批",approve:"批准",reject:"驳回",execute:"执行",rollback:"回滚"};
+const NEXT={DRAFT:["validate"],VALIDATED:["submit"],PENDING_APPROVAL:["approve","reject"],APPROVED:["execute"],EXECUTED:["rollback"],ROLLED_BACK:[],REJECTED:[]};
+
+function showMsg(text,error=false){const m=$("msg");m.textContent=text;m.className="msg"+(error?" error":"");m.style.display="block";window.scrollTo({top:0,behavior:"smooth"});}
+async function api(path,opts){const r=await fetch(path,opts);const body=await r.json().catch(()=>({}));if(!r.ok)throw new Error(body.detail||("请求失败 "+r.status));return body;}
 const post=(path,data)=>api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
+const factoryMatch=code=>!state.factory||!code||code===state.factory;
+const riskTag=level=>`<span class="tag ${level==="高"?"red":level==="中"?"amber":"green"}">${esc(level)}</span>`;
+const statusTag=(text,tone="gray")=>`<span class="tag ${tone}">${esc(text)}</span>`;
+function planTone(status){return {PENDING_APPROVAL:"amber",APPROVED:"blue",EXECUTED:"green",ROLLED_BACK:"gray",DRAFT:"gray",VALIDATED:"blue"}[status]||"gray";}
+function exceptionTone(status){return {"待处理":"red","待确认":"amber","处置中":"blue","待审批":"amber","待执行":"blue","已执行":"green"}[status]||"gray";}
+function table(head,rows,empty="暂无数据"){return `<div class="tablewrap"><table><thead><tr>${head.map(h=>`<th class="${h[1]||""}">${h[0]}</th>`).join("")}</tr></thead><tbody>${rows.length?rows.join(""):`<tr><td colspan="${head.length}"><div class="empty">${empty}</div></td></tr>`}</tbody></table></div>`;}
+function panel(title,body,hint=""){return `<section class="panel"><div class="panel-head"><h2>${title}</h2>${hint?`<span class="hint">${hint}</span>`:""}</div>${body}</section>`;}
+function go(route,param=""){location.hash=param?route+"/"+encodeURIComponent(param):route;}
 
-async function askAgent(){try{const r=await post("/agent/ask",{text:$("agent-q").value});
-  $("agent-a").textContent=(r.supported?"":"[不支持] ")+r.answer+
-    (r.assumptions&&r.assumptions.length?"\n假设："+r.assumptions.join("；"):"")+
-    "\n意图："+(r.intent||"-")+"｜LLM 参与：否｜数据：合成演示数据";
- }catch(e){showMsg("Agent 请求失败："+e.message);}}
+async function loadAll(){
+  const [wb,orders,materials,purchases,plans,executions,audit,integrity]=await Promise.all([
+    api("/workbench"),api("/production-orders"),api("/materials"),api("/purchase-orders"),
+    api("/plans"),api("/executions?limit=100"),api("/audit-logs?limit=100"),api("/integrity")]);
+  state.workbench=wb;state.orders=orders.orders;state.materials=materials.materials;
+  state.purchases=purchases.purchase_orders;state.plans=plans.plans.sort((a,b)=>b.score-a.score||b.id-a.id);
+  state.executions=executions.records;state.audit=audit.logs;state.integrity=integrity.issues;
+  $("side-date").textContent=wb.business_date;
+  $("side-updated").textContent=new Date().toLocaleTimeString("zh-CN",{hour12:false});
+  const select=$("factory-filter"),current=select.value;
+  select.innerHTML='<option value="">全部工厂</option>'+wb.factories.map(f=>`<option value="${esc(f.code)}">${esc(f.name)}</option>`).join("");
+  select.value=current;
+}
+function renderNav(){
+  const wb=state.workbench;
+  const counts={exceptions:wb?wb.kpis.open_exceptions:0,approvals:wb?wb.kpis.pending_approvals:0,plans:state.plans.length};
+  $("nav").innerHTML=NAV.map(([key,label])=>`<button class="${state.route===key?"active":""}" onclick="go('${key}')"><span>${label}</span>${counts[key]?`<span class="count ${key==="exceptions"||key==="approvals"?"alert":""}">${counts[key]}</span>`:""}</button>`).join("");
+  $("page-title").textContent=TITLES[state.route]||"工作台";
+}
+function filteredExceptions(){return state.workbench.exceptions.filter(e=>factoryMatch(e.factory_code));}
+function filteredOrders(){return state.orders.filter(o=>factoryMatch(o.factory_code));}
+function filteredPurchases(){return state.purchases.filter(p=>factoryMatch(p.factory_code));}
 
-async function loadOverview(){const d=await api("/overview");
-  const atRisk=d.orders.filter(o=>o.at_risk).length;
-  $("kpis").innerHTML=[["工厂",d.factories.map(f=>f.name).join(" / ")],
-    ["未完成订单",d.orders.length],["交期风险订单",atRisk],
-    ["在途采购单",d.open_purchase_orders],["数据问题",d.integrity_issues.length]]
-    .map(([k,v])=>`<div class="kpi"><span class="small">${esc(k)}</span><b>${esc(v)}</b></div>`).join("");
-  $("orders").innerHTML=d.orders.map(o=>`<tr><td>${esc(o.order_code)}</td><td>${esc(o.product_code)}</td>
-    <td>${num(o.planned_qty)} / ${num(o.producible_qty)}</td><td>${esc(o.due_date)}</td>
-    <td>${esc(o.leaf_shortages.join(", ")||"无")}</td>
-    <td class="${o.at_risk?"risk":"ok"}">${o.at_risk?"有风险":"正常"}</td></tr>`).join("");
-  $("integrity").textContent="数据完整性问题："+(d.integrity_issues.map(i=>i.detail).join("；")||"无");}
+function exceptionRows(list){
+  return list.map(e=>`<tr>
+    <td><a href="#exceptions/${encodeURIComponent(e.id)}">${esc(e.id)}</a></td>
+    <td>${esc(e.type)}</td>
+    <td>${esc(e.material_code)} ${esc(e.material_name)}</td>
+    <td>${e.order_code?`<a href="#orders/${esc(e.order_code)}">${esc(e.order_code)}</a>`:"-"}</td>
+    <td>${esc(e.factory_name)}</td>
+    <td class="num">${e.net_shortage===null?"-":num(e.net_shortage)+" "+esc(e.unit)}</td>
+    <td>${riskTag(e.risk_level)}</td><td>${esc(e.discovered_date)}</td>
+    <td>${statusTag(e.status,exceptionTone(e.status))}</td>
+    <td><button onclick="go('exceptions','${esc(e.id)}')">处理</button></td></tr>`);
+}
+function orderRiskRows(list){
+  return list.map(o=>{const fill=o.planned_qty?o.producible_qty/o.planned_qty:1;return `<tr>
+    <td><a href="#orders/${esc(o.order_code)}">${esc(o.order_code)}</a></td>
+    <td>${esc(o.product_code)} ${esc(o.product_name)}</td><td>${esc(o.factory_name)}</td>
+    <td class="num">${num(o.planned_qty)}</td><td class="num">${num(o.producible_qty)}</td>
+    <td class="num">${num(o.gap_qty)}</td>
+    <td><div class="progress"><i class="${o.at_risk?"bad":""}" style="width:${Math.min(100,fill*100)}%"></i></div></td>
+    <td>${esc(o.due_date)}</td><td>${o.at_risk?riskTag("高"):riskTag("低")}</td></tr>`;});
+}
+function purchaseRows(list){
+  return list.map(p=>`<tr>
+    <td>${esc(p.code)}</td><td>${esc(p.supplier_name)}</td>
+    <td>${esc(p.material_code)} ${esc(p.material_name)}</td><td>${esc(p.factory_name)}</td>
+    <td class="num">${num(p.qty)} ${esc(p.unit)}</td><td class="num">${num(p.received_qty)} ${esc(p.unit)}</td>
+    <td>${esc(p.eta)}</td>
+    <td>${p.delivery_risk?statusTag("交付风险","red"):statusTag(PO_STATUS[p.status]||p.status,p.status==="open"?"blue":"green")}</td></tr>`);
+}
+function viewWorkbench(){
+  const wb=state.workbench,exceptions=filteredExceptions();
+  const risks=wb.delivery_risks.filter(o=>factoryMatch(o.factory_code));
+  const purchases=wb.purchase_tracking.filter(p=>factoryMatch(p.factory_code));
+  const todos=wb.todos.filter(t=>!state.factory||exceptions.some(e=>e.id===t.ref)||risks.some(o=>o.order_code===t.order_code));
+  const kpis=[
+    ["待处理异常",exceptions.filter(e=>e.status!=="已执行").length,"项",true],
+    ["缺料风险订单",risks.length,"单",risks.length>0],
+    ["预计影响生产订单",new Set(exceptions.map(e=>e.order_code).filter(Boolean)).size,"单",false],
+    ["待审批处置方案",wb.kpis.pending_approvals,"套",wb.kpis.pending_approvals>0],
+    ["预计逾期采购订单",purchases.filter(p=>p.delivery_risk).length,"单",purchases.some(p=>p.delivery_risk)]];
+  return `<div class="kpis">${kpis.map(([k,v,u,alert])=>`<div class="kpi ${alert&&v?"alert":""}"><span>${k}</span><b>${v}</b><em>${u}</em></div>`).join("")}</div>
+  ${panel("待处理异常",table([["异常编号"],["异常类型"],["涉及物料"],["影响订单"],["影响工厂"],["净缺口","num"],["风险等级"],["发现日期"],["处理状态"],["操作"]],exceptionRows(exceptions),"当前工厂范围暂无异常"))}
+  <div class="grid2"><div class="stack">
+    ${panel("生产交付风险",table([["生产订单"],["产品"],["工厂"],["计划数量","num"],["可生产数量","num"],["缺口数量","num"],["满足率"],["计划交付"],["风险"]],orderRiskRows(risks),"暂无交付风险订单"))}
+    ${panel("采购交付跟踪",table([["采购订单"],["供应商"],["物料"],["工厂"],["采购数量","num"],["已到货数量","num"],["预计到货"],["交付状态"]],purchaseRows(purchases)))}
+  </div>
+  ${panel("待办事项",table([["类型"],["事项"],["风险"],["状态"]],todos.map(t=>`<tr><td>${esc(t.kind)}</td><td class="wrap">${esc(t.title)}<br><span class="muted small">${esc(t.order_code||t.ref)}</span></td><td>${riskTag(t.risk_level)}</td><td>${statusTag(t.status,exceptionTone(t.status))}</td></tr>`),"暂无待办"))}
+  </div>`;
+}
 
-async function loadBom(){try{const code=encodeURIComponent($("bom-code").value.trim());
-  const d=await api(`/bom/${code}/expand?qty=${encodeURIComponent($("bom-qty").value)}`);
-  $("bom").innerHTML=d.requirements.map(r=>`<tr><td>${"— ".repeat(Math.max(0,r.level-1))}L${r.level}</td>
-    <td>${esc(r.name)} (${esc(r.code)})</td><td>${esc(r.kind)}</td>
-    <td>${num(r.gross_qty)} ${esc(r.unit)}</td>
-    <td class="small">${esc(r.paths.join(" ; "))}</td></tr>`).join("");
- }catch(e){showMsg("BOM 展开失败："+e.message);}}
+async function orderImpact(code){
+  if(!state.impactCache[code])state.impactCache[code]=await api("/orders/"+encodeURIComponent(code)+"/impact");
+  return state.impactCache[code];
+}
+function impactTable(impact){
+  const rows=impact.materials.filter(m=>m.is_leaf||m.net_shortage>0).map(m=>`<tr>
+    <td>${esc(m.code)} ${esc(m.name)}</td><td>${esc(KIND[m.kind]||m.kind)}</td>
+    <td class="num">${num(m.demand)} ${esc(m.unit)}</td>
+    <td class="num">${num(m.on_hand)}</td><td class="num">${num(m.allocated)}</td>
+    <td class="num">${num(m.safety_stock)}</td><td class="num">${num(m.usable_stock)}</td>
+    <td class="num">${num(m.in_transit_on_time)}</td><td class="num">${num(m.in_transit_late)}</td>
+    <td class="num">${m.net_shortage>0?`<b style="color:var(--red)">${num(m.net_shortage)}</b>`:"0"}</td>
+    <td>${m.net_shortage>0&&m.is_leaf?statusTag("缺料","red"):m.net_shortage>0?statusTag("待生产","amber"):statusTag("满足","green")}</td></tr>`);
+  return table([["物料"],["类型"],["总需求","num"],["当前库存","num"],["已分配","num"],["安全库存","num"],["可用库存","num"],["交期前在途","num"],["交期后在途","num"],["净缺口","num"],["状态"]],rows);
+}
+async function viewOrders(){
+  const list=filteredOrders();
+  let detail="";
+  const selected=list.find(o=>o.order_code===state.param)||list.find(o=>o.at_risk);
+  if(selected){
+    const impact=await orderImpact(selected.order_code);
+    detail=panel("订单物料分析 "+selected.order_code,`
+      <div class="facts">
+        <div class="fact"><span>产品</span><b>${esc(selected.product_code)} ${esc(selected.product_name)}</b></div>
+        <div class="fact"><span>生产工厂</span><b>${esc(selected.factory_name)}</b></div>
+        <div class="fact"><span>生产线</span><b>${esc(selected.line_name||"-")}</b></div>
+        <div class="fact"><span>计划交付</span><b>${esc(selected.due_date)}</b></div>
+        <div class="fact"><span>计划数量</span><b>${num(selected.planned_qty)}</b></div>
+        <div class="fact"><span>可生产数量</span><b>${num(selected.producible_qty)}</b></div>
+        <div class="fact"><span>缺口数量</span><b>${num(selected.gap_qty)}</b></div>
+        <div class="fact"><span>订单状态</span><b>${esc(ORDER_STATUS[selected.status]||selected.status)}</b></div>
+      </div>${impactTable(impact)}
+      <div class="toolbar"><button class="primary" onclick="generatePlans('${esc(selected.order_code)}')">生成处置方案</button>
+      <button onclick="go('exceptions')">查看关联异常</button></div>`);
+  }
+  return panel("生产订单",table([["生产订单"],["产品"],["工厂"],["生产线"],["计划数量","num"],["可生产数量","num"],["缺口数量","num"],["满足率"],["计划交付"],["优先级"],["状态"],["操作"]],
+    list.map(o=>{const fill=o.planned_qty&&o.producible_qty!==null?o.producible_qty/o.planned_qty:0;return `<tr>
+      <td><a href="#orders/${esc(o.order_code)}">${esc(o.order_code)}</a></td>
+      <td>${esc(o.product_code)} ${esc(o.product_name)}</td><td>${esc(o.factory_name)}</td><td>${esc(o.line_name||"-")}</td>
+      <td class="num">${num(o.planned_qty)}</td><td class="num">${num(o.producible_qty)}</td><td class="num">${num(o.gap_qty)}</td>
+      <td><div class="progress"><i class="${o.at_risk?"bad":""}" style="width:${Math.min(100,fill*100)}%"></i></div></td>
+      <td>${esc(o.due_date)}</td><td>P${o.priority}</td>
+      <td>${o.at_risk?statusTag("缺料风险","red"):statusTag(ORDER_STATUS[o.status]||o.status,"green")}</td>
+      <td><button onclick="go('orders','${esc(o.order_code)}')">物料分析</button></td></tr>`;})))+detail;
+}
 
-const NEXT={DRAFT:["validate"],VALIDATED:["submit"],PENDING_APPROVAL:["approve","reject"],
-  APPROVED:["execute"],EXECUTED:["rollback"],REJECTED:[],ROLLED_BACK:[]};
-const LABEL={validate:"校验",submit:"提交审批",approve:"批准",reject:"驳回",execute:"执行",rollback:"回滚"};
-async function loadPlans(){const d=await api("/plans");
-  $("plans").innerHTML=d.plans.map(p=>`<tr><td>#${p.id} ${esc(p.title)}<br><span class="small">${esc(p.strategy)} · 创建人 ${esc(p.created_by)} · v${p.version}</span></td>
-    <td>${esc(p.status)}</td><td>${num(p.producible_before)} → ${num(p.producible_after)} / ${num(p.planned_qty)}</td>
-    <td>${num(p.total_cost)}</td><td>${num(p.risk_score)}</td><td>${p.lead_time_impact_days} 天</td><td>${num(p.score)}</td>
-    <td class="small">${p.actions.map(a=>esc(a.action_type+" "+(a.substitute||a.material||"")+" ×"+num(a.qty))).join("<br>")}</td>
-    <td>${(NEXT[p.status]||[]).map(a=>`<button onclick="transition(${p.id},'${a}',${p.version})">${LABEL[a]}</button>`).join("")}</td></tr>`).join("")
-    ||'<tr><td colspan="9">暂无方案，先点“生成处置方案”。</td></tr>';}
-async function generatePlans(){try{const code=encodeURIComponent($("plan-order").value.trim());
-  const d=await post(`/orders/${code}/plans/generate`,{created_by:$("actor").value.trim()||"planner",persist:true});
-  showMsg(d.message||`已生成 ${d.plans.length} 套草稿方案（未执行，库存未动）。`);await loadPlans();
- }catch(e){showMsg("生成方案失败："+e.message);}}
-async function transition(id,action,version){const actor=$("actor").value.trim();
-  if(!actor){showMsg("请先填操作人。");return;}
+function viewMaterials(){
+  let list=state.materials.filter(m=>(!state.materialKind||m.kind===state.materialKind)&&(!state.materialQuery||(m.code+m.name).toLowerCase().includes(state.materialQuery.toLowerCase())));
+  const rows=[];
+  for(const m of list){
+    const invs=m.inventory.filter(i=>factoryMatch(i.factory_code));
+    if(!invs.length)continue;
+    for(const inv of invs){
+      const low=inv.usable_stock<=0;
+      rows.push(`<tr><td>${esc(m.code)}</td><td>${esc(m.name)}</td><td>${esc(KIND[m.kind]||m.kind)}</td>
+        <td>${esc(inv.factory_name)}</td><td class="num">${num(inv.on_hand)} ${esc(m.unit)}</td>
+        <td class="num">${num(inv.allocated)}</td><td class="num">${num(inv.safety_stock)}</td>
+        <td class="num"><b>${num(inv.usable_stock)}</b></td><td class="num">${m.lead_time_days} 天</td>
+        <td class="wrap">${m.substitutes.length?m.substitutes.map(s=>`${esc(s.substitute_code)} ${esc(s.substitute_name)} · 比例 ${num(s.ratio)} · ${s.validated?"已验证":"未验证"}`).join("<br>"):"-"}</td>
+        <td>${low?statusTag("可用库存不足","red"):statusTag("正常","green")}</td></tr>`);
+    }
+  }
+  return `<section class="panel"><div class="panel-head"><h2>物料库存</h2></div>
+    <div class="toolbar"><label>物料 <input id="material-query" value="${esc(state.materialQuery)}" placeholder="编码或名称"></label>
+    <label>类型 <select id="material-kind"><option value="">全部</option>${Object.entries(KIND).map(([k,v])=>`<option value="${k}" ${state.materialKind===k?"selected":""}>${v}</option>`).join("")}</select></label>
+    <button onclick="filterMaterials()">查询</button></div>
+    ${table([["物料编码"],["物料名称"],["类型"],["工厂"],["当前库存","num"],["已分配","num"],["安全库存","num"],["可用库存","num"],["采购周期","num"],["替代料关系"],["状态"]],rows)}</section>`;
+}
+function filterMaterials(){state.materialQuery=$("material-query").value.trim();state.materialKind=$("material-kind").value;render();}
+
+async function loadBom(){
+  const code=$("bom-product").value,qty=$("bom-qty").value,factory=$("bom-factory").value;
+  state.bom=await api(`/bom/${encodeURIComponent(code)}/tree?qty=${encodeURIComponent(qty)}&factory_code=${encodeURIComponent(factory)}`);
+  state.bomCollapsed.clear();render();
+}
+function bomRows(node,rows=[]){
+  const collapsed=state.bomCollapsed.has(node.path);
+  const toggle=node.children.length?`<button class="tree-toggle" onclick="toggleBom('${esc(node.path)}')">${collapsed?"▶":"▼"}</button>`:"<span class='tree-toggle'>·</span>";
+  rows.push(`<tr><td><span class="indent" style="width:${node.level*22}px"></span>${toggle}L${node.level}</td>
+    <td>${esc(node.code)} ${esc(node.name)}</td><td>${esc(KIND[node.kind]||node.kind)}</td>
+    <td class="num">${node.qty_per===null?"-":num(node.qty_per)+" "+esc(node.unit)}</td>
+    <td class="num">${node.scrap_rate===null?"-":pct(node.scrap_rate)}</td>
+    <td class="num">${num(node.gross_qty)} ${esc(node.unit)}</td>
+    <td class="num">${num(node.usable_stock)}</td>
+    <td class="num">${node.net_qty>0?`<b style="color:var(--red)">${num(node.net_qty)}</b>`:"0"}</td>
+    <td class="muted">${esc(node.path)}</td></tr>`);
+  if(!collapsed)node.children.forEach(child=>bomRows(child,rows));
+  return rows;
+}
+function toggleBom(path){state.bomCollapsed.has(path)?state.bomCollapsed.delete(path):state.bomCollapsed.add(path);render();}
+function expandBom(all){state.bomCollapsed.clear();if(!all&&state.bom){const walk=n=>{if(n.level>=1&&n.children.length)state.bomCollapsed.add(n.path);n.children.forEach(walk);};walk(state.bom.tree);}render();}
+async function viewBom(){
+  if(!state.bom)state.bom=await api("/bom/EV-X1/tree?qty=200&factory_code=F-SH");
+  const products=state.materials.filter(m=>m.kind!=="raw");
+  return `<section class="panel"><div class="panel-head"><h2>BOM 物料需求</h2><span class="hint">${esc(state.bom.factory_name)}库存口径</span></div>
+    <div class="toolbar">
+      <label>产品 <select id="bom-product">${products.map(m=>`<option value="${esc(m.code)}" ${state.bom.product===m.code?"selected":""}>${esc(m.code)} ${esc(m.name)}</option>`).join("")}</select></label>
+      <label>生产数量 <input id="bom-qty" type="number" min="0" value="${esc(state.bom.qty)}" style="width:100px"></label>
+      <label>工厂 <select id="bom-factory">${state.workbench.factories.map(f=>`<option value="${esc(f.code)}" ${state.bom.factory_code===f.code?"selected":""}>${esc(f.name)}</option>`).join("")}</select></label>
+      <button class="primary" onclick="loadBom()">展开需求</button>
+      <button onclick="expandBom(true)">全部展开</button><button onclick="expandBom(false)">折叠下级</button>
+    </div>
+    ${table([["层级"],["物料"],["类型"],["单位用量","num"],["损耗率","num"],["毛需求","num"],["可用库存","num"],["净需求","num"],["依赖路径"]],bomRows(state.bom.tree))}
+  </section>`;
+}
+
+function viewPurchases(){
+  const list=filteredPurchases();
+  return panel("采购订单",table([["采购订单"],["供应商"],["物料"],["工厂"],["采购数量","num"],["已到货数量","num"],["预计到货"],["交付状态"],["供应商准时率","num"],["单价","num"],["影响订单"]],
+    list.map(p=>`<tr><td>${esc(p.code)}</td><td>${esc(p.supplier_name)}</td>
+      <td>${esc(p.material_code)} ${esc(p.material_name)}</td><td>${esc(p.factory_name)}</td>
+      <td class="num">${num(p.qty)} ${esc(p.unit)}</td><td class="num">${num(p.received_qty)} ${esc(p.unit)}</td>
+      <td>${esc(p.eta)}</td>
+      <td>${p.delivery_risk?statusTag("交付风险","red"):statusTag(PO_STATUS[p.status]||p.status,p.status==="open"?"blue":"green")}</td>
+      <td class="num">${pct(p.supplier_reliability)}</td><td class="num">${money(p.unit_price)}</td>
+      <td>${p.affected_orders.map(esc).join("、")||"-"}</td></tr>`)));
+}
+
+function actionText(a){
+  if(a.action_type==="substitute")return `替代物料 ${a.substitute} ${a.substitute_name||""} ${num(a.qty)} ${a.unit||""}，覆盖 ${a.material} 缺口 ${num(a.cover_qty)}`;
+  if(a.action_type==="transfer")return `跨工厂调拨 ${a.material} ${a.material_name||""} ${num(a.qty)} ${a.unit||""}，${a.from_factory_name||a.from_factory} 至 ${a.to_factory_name||a.to_factory}`;
+  if(a.action_type==="expedite")return `采购加急 ${a.purchase_order_code||""} ${a.material} ${a.material_name||""} ${num(a.qty)} ${a.unit||""}`;
+  if(a.action_type==="split")return `拆分交付 ${num(a.qty)} 台延期 ${a.detail.delay_days||0} 天`;
+  return `${a.action_type} ${a.material||""} ${num(a.qty)}`;
+}
+function planRows(list,showOrder=true){
+  return list.map(p=>`<tr>
+    <td class="wrap" title="${esc(p.code)}">方案 ${p.id}<br><span class="muted small">创建人 ${esc({planner:"王敏",manager:"李强"}[p.created_by]||p.created_by)}</span></td>
+    ${showOrder?`<td>${esc(p.order_code||"-")}<br><span class="muted small">${esc(p.factory_name||"")}</span></td>`:""}
+    <td>${esc(STRATEGY[p.strategy]||p.strategy)}${p.detail.rank===1?' <span class="tag blue">推荐</span>':""}<br><span class="muted small">${esc(p.title)}</span></td>
+    <td class="num">${num(p.producible_before)} → ${num(p.producible_after)} / ${num(p.planned_qty)}</td>
+    <td class="num">${money(p.total_cost)}</td><td class="num">${p.lead_time_impact_days} 天</td><td class="num">${num(p.score)}</td>
+    <td class="wrap">${p.actions.map(a=>esc(actionText(a))).join("<br>")}</td>
+    <td>${statusTag(PLAN_STATUS[p.status]||p.status,planTone(p.status))}</td>
+    <td><div class="actions">${(NEXT[p.status]||[]).map(a=>`<button class="${a==="approve"||a==="execute"?"primary":a==="reject"||a==="rollback"?"danger":""}" onclick="transitionPlan(${p.id},'${a}',${p.version})">${ACTION_LABEL[a]}</button>`).join("")||"-"}</div></td></tr>`);
+}
+function planTable(list,showOrder=true){
+  const head=[["方案编号"]];if(showOrder)head.push(["生产订单"]);
+  head.push(["处置方式"],["可生产数量","num"],["成本影响","num"],["交期影响","num"],["综合评分","num"],["处置明细"],["状态"],["操作"]);
+  return table(head,planRows(list,showOrder),"暂无处置方案");
+}
+async function generatePlans(orderCode){
+  try{
+    const actor=$("actor").value;
+    const result=await post(`/orders/${encodeURIComponent(orderCode)}/plans/generate`,{created_by:actor,persist:true});
+    showMsg(result.message||`已为 ${orderCode} 生成 ${result.plans.length} 套处置方案`);
+    state.impactCache={};await loadAll();go("plans");
+  }catch(e){showMsg(e.message,true);}
+}
+async function transitionPlan(id,action,version){
+  const actor=$("actor").value;
   const body=(action==="execute"||action==="rollback")
-    ?{actor,idempotency_key:`dash-${action}-${id}-${Date.now()}`,expected_version:version}
+    ?{actor,idempotency_key:`ui-${action}-${id}-${Date.now()}`,expected_version:version}
     :{actor,expected_version:version,reason:""};
-  try{await post(`/plans/${id}/${action}`,body);showMsg(`方案 #${id} ${LABEL[action]} 成功。`);
-  }catch(e){showMsg(`方案 #${id} ${LABEL[action]} 被拒绝：${e.message}`);}
-  await Promise.all([loadPlans(),loadRecords(),loadOverview()]);}
+  try{
+    await post(`/plans/${id}/${action}`,body);
+    showMsg(`方案 ${id} ${ACTION_LABEL[action]}完成`);
+  }catch(e){showMsg(`方案 ${id} ${ACTION_LABEL[action]}失败：${e.message}`,true);}
+  state.impactCache={};await loadAll();render();
+}
 
-async function loadRecords(){const [ex,au]=await Promise.all([api("/executions"),api("/audit-logs?limit=30")]);
-  $("executions").innerHTML=ex.records.map(r=>`<tr><td>${esc(r.kind)}</td><td>#${r.plan_id}</td>
-    <td>${esc(r.actor)}</td><td class="small">${esc(r.idempotency_key)}</td><td>${esc(r.created_at)}</td></tr>`).join("")
-    ||'<tr><td colspan="5">暂无执行/回滚记录。</td></tr>';
-  $("audit").innerHTML=au.logs.map(r=>`<tr><td>${esc(r.action)}</td><td>${esc(r.entity)}</td>
-    <td>${esc(r.actor)}</td><td class="small">${esc(r.detail)}</td><td>${esc(r.created_at)}</td></tr>`).join("")
-    ||'<tr><td colspan="5">暂无审计日志。</td></tr>';}
+function workflowSteps(exception,plans){
+  const statuses=new Set(plans.map(p=>p.status));
+  let current=1;
+  if(plans.length)current=2;
+  if(statuses.has("PENDING_APPROVAL"))current=3;
+  if(statuses.has("APPROVED"))current=4;
+  if(statuses.has("EXECUTED"))current=5;
+  if(statuses.has("ROLLED_BACK"))current=6;
+  const labels=["发现异常","分析影响","制定处置方案","提交审批","执行处置","验证结果","归档审计"];
+  return `<div class="steps">${labels.map((label,i)=>`<div class="step ${i<current?"done":i===current?"current":""}"><i>${i<current?"✓":i+1}</i>${label}</div>`).join("")}</div>`;
+}
+async function viewExceptions(){
+  const list=filteredExceptions();
+  const selected=list.find(e=>e.id===state.param);
+  if(!selected){
+    return panel("异常管理",table([["异常编号"],["异常类型"],["涉及物料"],["影响订单"],["影响工厂"],["净缺口","num"],["风险等级"],["发现日期"],["处理状态"],["操作"]],exceptionRows(list),"暂无异常"));
+  }
+  const plans=selected.order_code?state.plans.filter(p=>p.order_code===selected.order_code):[];
+  let impact="";
+  if(selected.order_code){
+    const data=await orderImpact(selected.order_code);
+    const order=state.orders.find(o=>o.order_code===selected.order_code);
+    impact=panel("影响分析",`
+      <div class="facts">
+        <div class="fact"><span>受影响生产订单</span><b>${esc(selected.order_code)}</b></div>
+        <div class="fact"><span>计划数量</span><b>${num(order.planned_qty)} 台</b></div>
+        <div class="fact"><span>可生产数量</span><b>${num(order.producible_qty)} 台</b></div>
+        <div class="fact"><span>计划交付日期</span><b>${esc(order.due_date)}</b></div>
+      </div>${impactTable(data)}`);
+  }
+  return `<div class="toolbar" style="border:1px solid var(--line);margin-bottom:16px">
+      <button onclick="go('exceptions')">返回异常列表</button>
+      ${selected.order_code?`<button class="primary" onclick="generatePlans('${esc(selected.order_code)}')">生成处置方案</button>`:""}
+    </div>
+    ${workflowSteps(selected,plans)}
+    ${panel("异常详情",`<div class="facts">
+      <div class="fact"><span>异常编号</span><b>${esc(selected.id)}</b></div>
+      <div class="fact"><span>异常类型</span><b>${esc(selected.type)}</b></div>
+      <div class="fact"><span>关联工厂</span><b>${esc(selected.factory_name)}</b></div>
+      <div class="fact"><span>关联订单</span><b>${esc(selected.order_code||"-")}</b></div>
+      <div class="fact"><span>涉及物料</span><b>${esc(selected.material_code)} ${esc(selected.material_name)}</b></div>
+      <div class="fact"><span>净缺口</span><b>${selected.net_shortage===null?"-":num(selected.net_shortage)+" "+esc(selected.unit)}</b></div>
+      <div class="fact"><span>发现日期</span><b>${esc(selected.discovered_date)}</b></div>
+      <div class="fact"><span>当前状态</span><b>${esc(selected.status)}</b></div>
+    </div>`)}
+    ${impact}
+    ${panel("处置方案",planTable(plans,false),"尚未生成处置方案")}`;
+}
 
-Promise.all([loadOverview(),loadBom(),loadPlans(),loadRecords()])
-  .catch(e=>showMsg("加载失败："+e.message));
+function viewPlans(){
+  const riskOrders=state.orders.filter(o=>o.at_risk&&factoryMatch(o.factory_code));
+  const list=state.plans.filter(p=>factoryMatch(p.factory_code));
+  return `<section class="panel"><div class="panel-head"><h2>处置方案</h2></div>
+    <div class="toolbar"><label>生产订单 <select id="plan-order">${riskOrders.map(o=>`<option value="${esc(o.order_code)}">${esc(o.order_code)} · ${esc(o.factory_name)} · 缺口 ${num(o.gap_qty)} 台</option>`).join("")}</select></label>
+    <button class="primary" ${riskOrders.length?"":"disabled"} onclick="generatePlans(document.getElementById('plan-order').value)">生成处置方案</button></div>
+    ${planTable(list)}</section>`;
+}
+function viewApprovals(){
+  const pending=state.plans.filter(p=>p.status==="PENDING_APPROVAL"&&factoryMatch(p.factory_code));
+  const approved=state.plans.filter(p=>p.status==="APPROVED"&&factoryMatch(p.factory_code));
+  const executed=state.plans.filter(p=>p.status==="EXECUTED"&&factoryMatch(p.factory_code));
+  return panel("待审批方案",planTable(pending),"暂无待审批方案")
+    +panel("待执行方案",planTable(approved),"暂无待执行方案")
+    +panel("已执行方案",planTable(executed),"暂无已执行方案");
+}
+function viewAudit(){
+  const execRows=state.executions.map(r=>`<tr><td>${r.kind==="execute"?"执行":"回滚"}</td><td>${r.plan_id}</td><td>${esc(r.actor)}</td><td>${esc(r.idempotency_key)}</td><td>${esc(r.created_at.replace("T"," ").slice(0,19))}</td></tr>`);
+  const auditRows=state.audit.map(r=>`<tr><td>${esc(r.action)}</td><td>${esc(r.entity)}</td><td>${esc(r.actor)}</td><td class="wrap">${esc(r.detail)}</td><td>${esc(r.created_at.replace("T"," ").slice(0,19))}</td></tr>`);
+  const issueRows=state.integrity.map(i=>`<tr><td>${esc(i.type)}</td><td class="wrap">${esc(i.detail)}</td></tr>`);
+  return panel("执行与回滚记录",table([["类型"],["方案编号"],["操作人"],["幂等键"],["时间"]],execRows,"暂无执行记录"))
+    +panel("审计日志",table([["动作"],["对象"],["操作人"],["详情"],["时间"]],auditRows,"暂无审计日志"))
+    +panel("数据完整性检查",table([["问题类型"],["详情"]],issueRows,"未发现数据问题"));
+}
+
+async function render(){
+  renderNav();
+  const view=$("view");
+  try{
+    if(state.route==="workbench")view.innerHTML=viewWorkbench();
+    else if(state.route==="orders")view.innerHTML=await viewOrders();
+    else if(state.route==="materials")view.innerHTML=viewMaterials();
+    else if(state.route==="bom")view.innerHTML=await viewBom();
+    else if(state.route==="purchases")view.innerHTML=viewPurchases();
+    else if(state.route==="exceptions")view.innerHTML=await viewExceptions();
+    else if(state.route==="plans")view.innerHTML=viewPlans();
+    else if(state.route==="approvals")view.innerHTML=viewApprovals();
+    else if(state.route==="audit")view.innerHTML=viewAudit();
+    else view.innerHTML=viewWorkbench();
+  }catch(e){showMsg(e.message,true);}
+  renderNav();
+}
+function parseRoute(){
+  const raw=location.hash.replace(/^#/,"");
+  const [route,...rest]=raw.split("/");
+  state.route=TITLES[route]?route:"workbench";
+  state.param=rest.length?decodeURIComponent(rest.join("/")):"";
+}
+window.addEventListener("hashchange",()=>{parseRoute();render();});
+$("factory-filter").addEventListener("change",e=>{state.factory=e.target.value;render();});
+$("refresh").addEventListener("click",async()=>{state.impactCache={};await loadAll();render();showMsg("数据已刷新");});
+parseRoute();
+loadAll().then(render).catch(e=>showMsg("数据加载失败："+e.message,true));
 </script>
 </body>
 </html>

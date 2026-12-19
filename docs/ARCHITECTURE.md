@@ -18,9 +18,9 @@ app/
   workflow.py 审批执行状态机：职责分离/幂等/乐观锁/事务/快照回滚/审计
   agent.py    规则 Agent：自然语言→结构化意图→调用 engine/plans，
               无法解析明确返回不支持+示例，绝不编造数字/不审批执行
-  static/index.html  Dashboard 单页（总览/BOM/方案对比/审批/记录，合成数据标注）
+  static/index.html  业务界面单页（九模块 ERP 布局，数据走 JSON API）
   main.py     FastAPI 接口层（只调用 engine/plans/workflow/agent，不含业务计算）
-tests/        引擎手算 + 方案/工作流 + 加固 + Agent/Dashboard/演示/发布测试（155，app 覆盖率 95%）
+tests/        引擎手算 + 方案/工作流 + 加固 + Agent/界面/演示/发布测试（159，app 覆盖率 94%）
 ```
 
 ## 数量语义（不可含糊）

@@ -33,16 +33,24 @@
 - [x] SM-012 P2 Phase 7 Dashboard：app/static/index.html（FastAPI 静态
   托管原生 HTML/JS，非 React，已诚实标注），总览/BOM 依赖/方案对比/
   审批管理/执行回滚记录，合成数据明示。+6 测试。依赖：SM-009。
+- [x] SM-014 P2 前端产品化改造：ERP 风格左侧导航九模块（工作台/生产
+  订单/物料管理/BOM 管理/采购管理/异常管理/处置方案/审批中心/系统
+  审计），业务界面删除开发者说明与宣传文案；新增 /workbench
+  /production-orders /materials /purchase-orders /exceptions
+  /bom/{code}/tree 读模型接口，异常详情串联影响分析→方案→审批→
+  执行→回滚→审计，BOM 树展开折叠。159 passed，覆盖率 94%。
+  依赖：SM-012。未推 GitHub。
 
 ## 待办（下一步一件）
 - [ ] SM-013 P3 Docker 实测、截图、README 发布版。依赖：SM-012。
   已完成部分：scripts/demo.py 端到端演示+测试、Dockerfile 非 root/
-  健康检查、.dockerignore、README/TEST_REPORT 更新至 155 测试、覆盖率 95%（pytest-cov）、
+  健康检查、.dockerignore、README/TEST_REPORT 更新至 159 测试、覆盖率 94%（pytest-cov）、
   compose/CI/README 口径静态守卫测试、
-  docs/DEMO.md 演示路径与发布前待验证清单（Docker/截图/CI 步骤）。
-  阻塞：本环境无 Docker（镜像未实测，不宣称一键启动已验证）、
-  无无头浏览器（2026-12-19 试装 Playwright Chromium 下载失败，
-  截图未做）；GitHub 发布等负责人确认。
+  docs/DEMO.md 演示路径与发布前待验证清单（Docker/CI 步骤）、
+  界面真实截图 screenshots/ 四张（工作台/异常详情/BOM/处置方案，
+  README 已引用，守卫测试防删除/断链）。
+  阻塞：本环境无 Docker（镜像未实测，不宣称一键启动已验证）；
+  GitHub 发布等负责人确认。
 
 ## 阻塞
 - Docker 镜像未实测：云端无 Docker（见 BLOCKERS.md），不阻塞开发。

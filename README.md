@@ -9,7 +9,7 @@
 BOM 环状依赖检测并阻止计算；数据问题明确报错，不伪造结果。
 无任何 LLM API Key 时核心业务可完整演示。
 
-## 当前状态（Phase 1-7 已完成，155 测试；5 天冲刺 2026-12-19 启动，目标 2026-12-24 交付）
+## 当前状态（Phase 1-7 已完成，159 测试；5 天冲刺 2026-12-19 启动，目标 2026-12-24 交付）
 
 - 数据模型：工厂/产线/物料/多级 BOM/库存/供应商/采购订单（在途）/
   生产订单/替代料关系/审计日志（SQLAlchemy + SQLite）
@@ -28,22 +28,39 @@ BOM 环状依赖检测并阻止计算；数据问题明确报错，不伪造结�
   engine/plans 真实计算，如“电芯供应商延期14天”“上海订单缺多少料”
   “生成处置方案”；无法解析明确返回不支持+可支持问法示例，绝不编造
   数字，不批准/执行/回滚。端点 `POST /agent/ask`、`GET /agent/capabilities`
-- Dashboard（`app/static/index.html`）：异常总览、BOM 依赖、方案对比、
-  审批管理、执行/回滚记录与审计日志，数据全部来自 JSON API，页眉明示
-  合成数据。技术形态是 FastAPI 静态托管的原生 HTML/JS 单页（无构建链、
-  无 CDN），**不是 React**；冲刺后如迁 React+Vite，API 契约不变
+- 业务界面（`app/static/index.html`）：左侧导航九模块——工作台、生产
+  订单、物料管理、BOM 管理、采购管理、异常管理、处置方案、审批中心、
+  系统审计；异常详情串联影响分析、方案生成、审批、执行、回滚与审计。
+  数据全部来自 JSON API。技术形态是 FastAPI 静态托管的原生 HTML/JS
+  单页（无构建链、无 CDN），**不是 React**；冲刺后如迁 React+Vite，
+  API 契约不变
 - API：`/health` `/overview` `/bom/{code}/expand` `/orders/{code}/impact`
   `/events/supplier-delay/analyze` `/integrity`
   `/orders/{code}/plans/generate` `/plans` `/plans/{id}` 及
   validate/submit/approve/reject/execute/rollback、`/audit-logs`、
-  `/agent/ask` `/agent/capabilities` `/executions`，页面 `/` 与 `/dashboard`
-- 测试：155 passed，app 覆盖率 95%（见 TEST_REPORT.md）
+  `/agent/ask` `/agent/capabilities` `/executions` `/workbench`
+  `/production-orders` `/materials` `/purchase-orders` `/exceptions`
+  `/bom/{code}/tree`，页面 `/` 与 `/dashboard`
+- 测试：159 passed，app 覆盖率 94%（见 TEST_REPORT.md）
 - 端到端演示脚本 `scripts/demo.py`：内存库跑通影响分析→延期模拟→
   Agent→方案→审批→执行（幂等）→回滚恢复，不改演示库
 
 演示数字（合成数据实测）：上海订单 WO-2027-001 计划 200 台、按交期可产
 140 台（电芯净缺口 46296 + 域控制器缺 5）；组合方案（替代+调拨）模拟
 可产 200 台全覆盖；电芯供应商再延期 14 天可产降至 64 台。
+
+## 界面截图
+
+![工作台](screenshots/dashboard-home.png)
+
+![异常详情与影响分析](screenshots/dashboard-exception.png)
+
+![BOM 物料需求](screenshots/dashboard-bom.png)
+
+![处置方案对比](screenshots/dashboard-plans.png)
+
+截图为本地运行的真实页面，数据来自合成数据集（见上文）；方案截图为
+生成后的草稿状态。
 
 ## 快速开始
 

@@ -3,8 +3,6 @@
 - Docker 镜像未实测：云端无 Docker，Dockerfile/compose 仅静态编写
   并有静态守卫测试（SM-013），须在有 Docker 环境实测 build/健康检查
   后才可改口径，不宣称一键启动已验证。
-- Dashboard 截图未做：云端无无头浏览器（2026-12-19 试装 Playwright
-  Chromium 下载失败），不以静态图冒充；步骤见 docs/DEMO.md。
 - GitHub 未推送：公开发布需负责人确认；本地 git 仓库已建。
 - 真实 LLM Key 未验证：核心业务不依赖 Key；Phase 6 先做规则解析，
   LLM 路径接入后需真实 Key 端到端验证才可宣称。

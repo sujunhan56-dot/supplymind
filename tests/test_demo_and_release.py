@@ -74,3 +74,18 @@ def test_readme_release_claims_stay_honest():
     assert "不是 React" in readme
     assert "镜像未实测" in readme
     assert "LLM 不算库存/缺口" in readme
+
+
+def test_dashboard_screenshots_present_and_referenced():
+    # Real captures of the running operations UI; guard against
+    # deletion / broken references.
+    import struct
+    readme = (ROOT / "README.md").read_text()
+    for name in ("dashboard-home.png", "dashboard-exception.png",
+                 "dashboard-bom.png", "dashboard-plans.png"):
+        data = (ROOT / "screenshots" / name).read_bytes()
+        assert data[:8] == b"\x89PNG\r\n\x1a\n"
+        width, height = struct.unpack(">II", data[16:24])
+        assert width >= 1000 and height >= 800
+        assert len(data) > 50_000
+        assert f"screenshots/{name}" in readme
