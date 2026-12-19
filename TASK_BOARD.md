@@ -57,14 +57,23 @@
 ## 待办（下一步一件）
 - [ ] SM-013 P3 Docker 实测、截图、README 发布版。依赖：SM-012。
   已完成部分：scripts/demo.py 端到端演示+测试、Dockerfile 非 root/
-  健康检查、.dockerignore、README/TEST_REPORT 更新至 159 测试、覆盖率 94%（pytest-cov）、
+  健康检查、.dockerignore、README/TEST_REPORT 更新至 187 测试、覆盖率 93%（pytest-cov）、
   compose/CI/README 口径静态守卫测试、
   docs/DEMO.md 演示路径与发布前待验证清单（Docker/CI 步骤）、
   界面真实截图 screenshots/ 四张（工作台/异常详情/BOM/处置方案，
-  README 已引用，守卫测试防删除/断链）。
+  README 已引用，守卫测试防删除/断链；异常详情图为 SM-015 前版本，
+  本环境无浏览器二进制，待有浏览器环境重截含上报表单/决策分析面板）。
   阻塞：本环境无 Docker（镜像未实测，不宣称一键启动已验证）；
   GitHub 发布等负责人确认。
 
 ## 阻塞
 - Docker 镜像未实测：云端无 Docker（见 BLOCKERS.md），不阻塞开发。
 - GitHub 公开发布：等负责人确认，未推送。
+
+- [x] SM-017 P1 阶段二多目标优化：2A 弧目录/共享池/整单加急/残余拆分，
+  2B OR-Tools MILP Pareto+MRP 验证，2C 决策集成/回退/前端对比，
+  2D 回退/权限/幂等/超时/无解测试。205 passed，覆盖率 93%。
+- [x] SM-018 P1 阶段三 3A LLM 增强层：Provider/Mock/Null、结构化抽取、
+  Pydantic 与实体校验、缺失识别、Prompt Injection 防护、工具建议改变
+  探查路径且采纳/拒绝入轨迹、Pareto 结构化指标引用护栏。224 passed，
+  覆盖率 92%。无 Key 回退；真实模型未实测。依赖：SM-017。未推 GitHub。

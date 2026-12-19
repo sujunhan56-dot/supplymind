@@ -1,0 +1,3 @@
+# Optional runtime dependency for stage-2 optimisation.
+# System starts and falls back to legacy strategies without it.
+ortools>=9.8

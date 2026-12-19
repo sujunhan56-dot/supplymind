@@ -431,9 +431,10 @@ async function exceptionAction(code,action,toStatus){
   }catch(e){showMsg(e.message,true);}
   state.impactCache={};await loadAll();render();
 }
-async function runDecision(code,persist){
+async function runDecision(code,persist,mode){
   try{
     const body={actor:$("actor").value,persist_drafts:!!persist,
+      optimization_mode:mode||"legacy",
       structured_params:{delay_days:14},idempotency_key:"ui-decision-"+code+"-"+Date.now()};
     const r=await post(`/exceptions/${encodeURIComponent(code)}/decision-runs`,body);
     showMsg(`决策分析 ${r.run_code}：${r.conclusion.summary||r.status}`);
@@ -444,7 +445,9 @@ function decisionPanel(detail){
   const run=detail.latest_decision_run;
   const head=`<div class="toolbar"><button class="primary" onclick="runDecision('${esc(detail.id)}',false)">运行决策分析</button>
     <button onclick="runDecision('${esc(detail.id)}',true)">分析并生成草稿方案</button>
-    <span class="hint">动态编排真实执行轨迹；候选为现有固定策略，审批仍由人工完成</span></div>`;
+    <button onclick="runDecision('${esc(detail.id)}',false,'pareto')">Pareto 多目标优化</button>
+    <button onclick="runDecision('${esc(detail.id)}',true,'pareto')">优化并生成草稿</button>
+    <span class="hint">真实执行轨迹；Pareto 候选经 MRP 验证，成本/风险/交期为规划假设，审批仍由人工完成</span></div>`;
   if(!run)return panel("决策分析",head+"<p class=\"muted\">尚未运行决策分析</p>");
   const rows=(run.trace||[]).map(t=>`<tr><td>${t.seq}</td><td>${esc(t.tool)}</td>
     <td class="wrap">${esc(JSON.stringify(t.input))}</td>
@@ -456,7 +459,20 @@ function decisionPanel(detail){
     <div class="fact"><span>状态</span><b>${esc(run.status)}</b></div>
     <div class="fact"><span>Playbook</span><b>${esc(run.playbook)} v${esc(run.playbook_version)}</b></div>
     <div class="fact" style="grid-column:1/-1"><span>结论</span><b>${esc(run.conclusion.summary||"-")}</b></div></div>`
+    +paretoTable(run)
     +table([["序号"],["工具"],["关键输入"],["关键输出"],["决策原因"],["耗时","num"],["状态"]],rows,"暂无轨迹"));
+}
+function paretoTable(run){
+  const cands=(run.conclusion&&run.conclusion.candidates)||[];
+  if(!cands.length)return "";
+  const rows=cands.map(c=>`<tr><td>${c.rank}${c.recommended?" 推荐":""}</td>
+    <td>${esc(c.title)}${c.optimizer?" · "+esc(c.optimizer.solver):""}</td>
+    <td class="num">${num(c.producible_after)}/${num(c.planned_qty)}</td>
+    <td class="num">${num(c.total_cost)}</td>
+    <td class="num">${num(c.lead_time_impact_days)} 天</td>
+    <td class="num">${num(c.risk_score)}</td>
+    <td>${c.fully_covers?"全覆盖":"部分恢复"}</td></tr>`);
+  return table([["排名"],["方案"],["恢复产能","num"],["成本 元","num"],["交期影响","num"],["风险参数","num"],["覆盖"]],rows,"暂无候选");
 }
 async function closeException(code){
   const reason=$("close-reason").value.trim();

@@ -38,8 +38,10 @@ def _material(session: Session, code: str) -> Material:
 
 @app.get("/health")
 def health(session: Session = Depends(get_session)):
+    import os
     return {"status": "ok", "materials": session.scalar(select(func.count(Material.id))),
-            "llm_required": False}
+            "llm_required": False,
+            "llm_configured": bool(os.getenv("SUPPLYMIND_LLM_API_KEY"))}
 
 
 @app.get("/overview")
@@ -261,11 +263,31 @@ class AgentRequest(BaseModel):
 
 @app.get("/agent/capabilities")
 def agent_capabilities():
+    import os
+    configured = bool(os.getenv("SUPPLYMIND_LLM_API_KEY"))
     return {"llm_required": False, "mode": "rule_based",
+            "llm_extraction_configured": configured,
+            "llm_extraction_mode": ("provider" if configured
+                                    else "null_fallback"),
             "intents": ["supplier_delay", "order_impact", "generate_plans",
                         "bom_expand", "overview", "integrity_check"],
             "examples": EXAMPLES,
-            "note": "数字全部由 engine/plans 确定性计算；无法解析时明确返回不支持"}
+            "note": "数字全部由 engine/plans 确定性计算；无法解析时明确返回不支持；"
+                    "无 Key 时 LLM 抽取明确回退，不伪造模型结果"}
+
+
+class LLMExtractRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    known_context: dict | None = None
+
+
+@app.post("/llm/extract-exception")
+def llm_extract_exception(req: LLMExtractRequest,
+                          session: Session = Depends(get_session)):
+    """Read-only structured extraction; never creates business records."""
+    from .llm import extract_exception
+    return extract_exception(session, req.text,
+                             known_context=req.known_context)
 
 
 @app.post("/agent/ask")
@@ -764,6 +786,14 @@ class DecisionRunRequest(BaseModel):
     persist_drafts: bool = False
     structured_params: dict | None = None
     idempotency_key: str | None = None
+    optimization_mode: str = Field(default="legacy",
+                                   pattern="^(legacy|pareto)$")
+    preference: str = Field(default="balanced",
+                            pattern="^(balanced|cost|lead|risk)$")
+    budget_cap: float | None = Field(default=None, gt=0)
+    lead_cap: float | None = Field(default=None, ge=0)
+    risk_cap: float | None = Field(default=None, ge=0, le=1)
+    use_llm_suggestions: bool = False
 
 
 @app.post("/exceptions/{code}/decision-runs", status_code=201)
@@ -771,11 +801,19 @@ def create_decision_run(code: str, req: DecisionRunRequest,
                         session: Session = Depends(get_session)):
     _sync_exceptions(session)
     try:
+        llm_provider = None
+        if req.use_llm_suggestions:
+            from .llm import provider_from_env
+            llm_provider = provider_from_env()
         return _run_decision(
             session, code, actor=req.actor,
             persist_drafts=req.persist_drafts,
             structured_params=req.structured_params,
-            idempotency_key=req.idempotency_key)
+            idempotency_key=req.idempotency_key,
+            optimization_mode=req.optimization_mode,
+            preference=req.preference, budget_cap=req.budget_cap,
+            lead_cap=req.lead_cap, risk_cap=req.risk_cap,
+            llm_provider=llm_provider)
     except _exc.ExceptionError as exc:
         raise HTTPException(404, str(exc)) from exc
 

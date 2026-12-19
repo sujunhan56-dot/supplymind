@@ -78,7 +78,12 @@ def test_expedite_pulls_late_po_to_due_date(plans):
     expedite = plans["expedite"]
     assert len(expedite["actions"]) == 1
     action = expedite["actions"][0]
-    assert action["qty"] == pytest.approx(46296)
+    # Stage 2A whole-PO semantics: execution moves the entire PO ETA,
+    # so qty/cover are the whole PO (80000), not the shortage slice.
+    assert action["qty"] == pytest.approx(80000)
+    assert action["cover_qty"] == pytest.approx(80000)
+    assert action["detail"]["whole_po"] is True
+    assert expedite["total_cost"] == pytest.approx(5000 + 80000 * 4.2 * 0.25)
     assert action["detail"]["po_code"] == "PO-1002"
     assert action["detail"]["eta_after"] < action["detail"]["eta_before"]
     # M400 shortage remains, so producible caps at 195, honestly reported.

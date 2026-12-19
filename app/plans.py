@@ -35,6 +35,21 @@ EXPEDITE_PREMIUM_RATE = 0.25               # of PO value: air freight / overtime
 SPLIT_DELAY_PENALTY_PER_VEHICLE_DAY = 1200.0
 RISK = {"substitute": 0.30, "transfer": 0.20, "split": 0.60}
 LEAD_DAYS = {"substitute": 1, "transfer": 2, "expedite": 0}
+# Cost/risk/lead parameters above are synthetic planning assumptions,
+# NOT calibrated enterprise rates or probabilities. Version them so
+# optimiser output can cite exactly which assumption set produced it.
+ASSUMPTION_VERSION = "planning-assumptions-v1"
+PLANNING_ASSUMPTIONS = {
+    "version": ASSUMPTION_VERSION,
+    "substitute_switch_cost_rate": SUBSTITUTE_SWITCH_COST_RATE,
+    "transfer_fixed_cost": TRANSFER_FIXED_COST,
+    "transfer_cost_rate": TRANSFER_COST_RATE,
+    "expedite_fixed_cost": EXPEDITE_FIXED_COST,
+    "expedite_premium_rate": EXPEDITE_PREMIUM_RATE,
+    "split_delay_penalty_per_vehicle_day": SPLIT_DELAY_PENALTY_PER_VEHICLE_DAY,
+    "risk": dict(RISK), "lead_days": dict(LEAD_DAYS),
+    "note": "合成规划假设，未经真实企业费率/风险概率校准",
+}
 
 
 class PlanError(ValueError):
@@ -139,40 +154,58 @@ class PlanGenerator:
         return sorted(out, key=lambda d: -d["surplus"])
 
     # ---------- individual levers ----------
+    def substitute_usable(self, order, substitute_id: int) -> float:
+        """Substitute stock usable for switching: on-hand minus allocated
+        and safety stock, minus what other open orders at this factory
+        still need from stock. This is the shared pool capacity."""
+        inv = self.session.scalar(select(Inventory).where(
+            Inventory.factory_id == order.factory_id,
+            Inventory.material_id == substitute_id))
+        usable = _usable(inv)
+        for other in self.session.scalars(select(ProductionOrder).where(
+                ProductionOrder.factory_id == order.factory_id,
+                ProductionOrder.status.in_(["planned", "released"]),
+                ProductionOrder.id != order.id)):
+            row_o = next((m for m in self.analyzer.analyze_order(other)["materials"]
+                          if m["material_id"] == substitute_id), None)
+            if row_o:
+                usable -= max(0.0, row_o["demand"] - row_o["in_transit_on_time"])
+        return max(0.0, usable)
+
     def _substitute_actions(self, order, shortages) -> list[dict]:
+        # Shared-pool allocation: one substitute stock pool may serve
+        # several shortage materials / relations, but total consumption
+        # never exceeds the pool; one shortage is never covered twice.
         actions = []
+        pool_left: dict[int, float] = {}
+        need_left = {r["material_id"]: r["net_shortage"] for r in shortages}
         for row in shortages:
             for sub in self.session.scalars(select(Substitute).where(
                     Substitute.material_id == row["material_id"],
-                    Substitute.validated.is_(True))):
-                inv = self.session.scalar(select(Inventory).where(
-                    Inventory.factory_id == order.factory_id,
-                    Inventory.material_id == sub.substitute_id))
-                usable = _usable(inv)
-                # The substitute may itself feed other open orders at this
-                # factory; only stock beyond that need may be switched.
-                for other in self.session.scalars(select(ProductionOrder).where(
-                        ProductionOrder.factory_id == order.factory_id,
-                        ProductionOrder.status.in_(["planned", "released"]),
-                        ProductionOrder.id != order.id)):
-                    row_o = next((m for m in self.analyzer.analyze_order(other)["materials"]
-                                  if m["material_id"] == sub.substitute_id), None)
-                    if row_o:
-                        usable -= max(0.0, row_o["demand"] - row_o["in_transit_on_time"])
-                usable = max(0.0, usable)
+                    Substitute.validated.is_(True)).order_by(Substitute.id)):
+                if need_left[row["material_id"]] <= EPS:
+                    break
+                if sub.substitute_id not in pool_left:
+                    pool_left[sub.substitute_id] = self.substitute_usable(
+                        order, sub.substitute_id)
+                usable = pool_left[sub.substitute_id]
                 if usable <= EPS or sub.ratio <= 0:
                     continue
-                cover = min(row["net_shortage"], usable / sub.ratio)
+                cover = min(need_left[row["material_id"]], usable / sub.ratio)
                 qty = cover * sub.ratio
                 price = unit_price(self.session, self.materials[sub.substitute_id])
                 cost = qty * price * SUBSTITUTE_SWITCH_COST_RATE
+                pool_left[sub.substitute_id] -= qty
+                need_left[row["material_id"]] -= cover
                 actions.append({
                     "action_type": "substitute", "material_id": row["material_id"],
                     "substitute_id": sub.substitute_id, "qty": qty,
                     "cover_qty": cover, "unit_cost": price * SUBSTITUTE_SWITCH_COST_RATE,
                     "total_cost": cost,
                     "detail": {"ratio": sub.ratio, "validated": True,
-                               "note": sub.note, "substitute_usable": usable}})
+                               "note": sub.note,
+                               "substitute_usable": usable + qty,
+                               "pool_consumed_total": qty}})
         return actions
 
     def _transfer_actions(self, order, shortages, remaining: dict[int, float]) -> list[dict]:
@@ -201,33 +234,51 @@ class PlanGenerator:
                 need -= qty
         return actions
 
+    def late_purchase_orders(self, order, material_id: int):
+        return sorted(
+            [po for po in self.session.scalars(select(PurchaseOrder).where(
+                PurchaseOrder.factory_id == order.factory_id,
+                PurchaseOrder.material_id == material_id,
+                PurchaseOrder.status == "open")) if po.eta > order.due_date],
+            key=lambda p: p.eta)
+
     def _expedite_actions(self, order, shortages) -> list[dict]:
+        # Whole-PO semantics (stage 2A): execution moves the entire PO
+        # ETA to the due date, so cover/cost are the whole PO quantity,
+        # never a partial slice. Cover may exceed the shortage; the
+        # surplus is simply inbound stock.
         actions = []
         for row in shortages:
-            late_pos = [po for po in self.session.scalars(select(PurchaseOrder).where(
-                PurchaseOrder.factory_id == order.factory_id,
-                PurchaseOrder.material_id == row["material_id"],
-                PurchaseOrder.status == "open")) if po.eta > order.due_date]
             need = row["net_shortage"]
-            for po in sorted(late_pos, key=lambda p: p.eta):
+            for po in self.late_purchase_orders(order, row["material_id"]):
                 if need <= EPS:
                     break
-                qty = min(need, po.qty)
+                qty = po.qty
                 cost = EXPEDITE_FIXED_COST + qty * po.unit_price * EXPEDITE_PREMIUM_RATE
                 actions.append({
                     "action_type": "expedite", "material_id": row["material_id"],
                     "purchase_order_id": po.id, "qty": qty, "cover_qty": qty,
                     "unit_cost": po.unit_price * EXPEDITE_PREMIUM_RATE,
                     "total_cost": cost,
-                    "detail": {"po_code": po.code, "eta_before": po.eta.isoformat(),
+                    "detail": {"po_code": po.code, "po_qty": po.qty,
+                               "whole_po": True,
+                               "eta_before": po.eta.isoformat(),
                                "eta_after": order.due_date.isoformat(),
                                "supplier_reliability": po.supplier.reliability,
                                "fixed_cost": EXPEDITE_FIXED_COST}})
                 need -= qty
         return actions
 
-    def _split_action(self, order, baseline) -> dict | None:
-        remainder = order.qty - baseline["producible_qty"]
+    def _split_action(self, order, baseline, producible_after=None) -> dict | None:
+        """Split-delivery action for the residual after resource actions.
+
+        producible_after defaults to the baseline (legacy split-only
+        plan); optimised candidates pass their MRP-verified producible
+        quantity so split combines with resource actions (stage 2A).
+        """
+        deliver_now = (baseline["producible_qty"]
+                       if producible_after is None else producible_after)
+        remainder = order.qty - deliver_now
         if remainder <= EPS:
             return None
         # Remainder waits for the latest late PO among leaf shortages.
@@ -247,7 +298,7 @@ class PlanGenerator:
                 "qty": remainder, "cover_qty": 0.0,
                 "unit_cost": delay_days * SPLIT_DELAY_PENALTY_PER_VEHICLE_DAY,
                 "total_cost": cost,
-                "detail": {"deliver_now": baseline["producible_qty"],
+                "detail": {"deliver_now": deliver_now,
                            "deliver_later": remainder,
                            "later_due_date": ready.isoformat(),
                            "delay_days": delay_days}}
@@ -291,6 +342,25 @@ class PlanGenerator:
             "remaining_leaf_shortages": remaining,
             "fully_covers": simulated["producible_qty"] >= order.qty - EPS,
         }
+
+    def attach_residual_split(self, order, baseline, candidate: dict) -> dict:
+        """Return candidate plus a residual split action when MRP-verified
+        producible quantity still falls short of the planned quantity."""
+        if candidate["producible_after"] >= order.qty - EPS:
+            return candidate
+        if any(a["action_type"] == "split" for a in candidate["actions"]):
+            return candidate
+        split = self._split_action(order, baseline,
+                                   candidate["producible_after"])
+        if split is None:
+            return candidate
+        merged = self._build(order, baseline, candidate["strategy"],
+                             candidate["title"],
+                             candidate["actions"] + [split])
+        for key in ("detail_extra", "optimizer"):
+            if key in candidate:
+                merged[key] = candidate[key]
+        return merged
 
     # ---------- read-only resource probes (decision agent stage 1) ----------
     def shortages_for(self, order):
@@ -460,6 +530,7 @@ class PlanGenerator:
                 detail=json.dumps({
                     "remaining_leaf_shortages": cand["remaining_leaf_shortages"],
                     "fully_covers": cand["fully_covers"], "rank": cand["rank"],
+                    **cand.get("detail_extra", {}),
                 }, ensure_ascii=False))
             self.session.add(plan)
             self.session.flush()

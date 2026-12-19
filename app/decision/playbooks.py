@@ -1,15 +1,16 @@
 """Playbooks: per exception type, allowed tools and support level.
 
-Stage-1 capability口径: dynamic orchestration + tool calls + result
-feedback + traceable analysis. Candidate generation still uses the
-existing fixed strategy set; no OR-Tools, no strategy search, no LLM.
+Stage-1 legacy mode: fixed strategy set. Stage-2 pareto mode adds
+OR-Tools MILP multi-objective candidates with MRP verification;
+optimiser unavailable falls back to legacy, labelled as such. No LLM.
 """
 PLAYBOOK_VERSION = "1"
 
 READ_TOOLS = ["get_exception_context", "analyze_order_impact",
               "analyze_supplier_delay", "probe_substitutes",
               "probe_transfers", "probe_expedites", "compare_plans"]
-ALL_TOOLS = READ_TOOLS + ["generate_candidate_plans", "persist_draft_plans"]
+ALL_TOOLS = READ_TOOLS + ["generate_candidate_plans",
+                          "optimize_candidate_plans", "persist_draft_plans"]
 
 PLAYBOOKS = {
     "物料短缺": {"name": "material_shortage", "supported": True,
@@ -40,6 +41,10 @@ PLAYBOOKS = {
 STRATEGY_PARAMS = {
     "scoring": {"fulfilment": 70, "cost": 20, "risk": 10},
     "strategy_space": "fixed_existing_five",
-    "optimizer": None, "llm": None,
+    "optimizer": {"engine": "ortools-milp", "solver_preference": ["SCIP", "CBC"],
+                  "epsilon_grid": "anchors+risk/lead/budget",
+                  "assumption_version": "planning-assumptions-v1",
+                  "optional_dependency": True},
+    "llm": None,
     "tool_budget": 12, "time_budget_s": 10,
 }

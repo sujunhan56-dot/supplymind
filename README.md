@@ -9,7 +9,7 @@
 BOM 环状依赖检测并阻止计算；数据问题明确报错，不伪造结果。
 无任何 LLM API Key 时核心业务可完整演示。
 
-## 当前状态（Phase 1-7 已完成，187 测试；5 天冲刺 2026-12-19 启动，目标 2026-12-24 交付）
+## 当前状态（Phase 1-7 已完成，224 测试；5 天冲刺 2026-12-19 启动，目标 2026-12-24 交付）
 
 - 数据模型：工厂/产线/物料/多级 BOM/库存/供应商/采购订单（在途）/
   生产订单/替代料关系/审计日志（SQLAlchemy + SQLite）
@@ -48,7 +48,7 @@ BOM 环状依赖检测并阻止计算；数据问题明确报错，不伪造结�
   `/production-orders` `/materials` `/purchase-orders` `/exceptions`
   及上报/详情/analyze/transition/close/plans/generate
   `/bom/{code}/tree`，页面 `/` 与 `/dashboard`
-- 测试：187 passed，app 覆盖率 93%（见 TEST_REPORT.md）
+- 测试：224 passed，app 覆盖率 92%（见 TEST_REPORT.md）
 - 端到端演示脚本 `scripts/demo.py`：内存库跑通影响分析→延期模拟→
   Agent→方案→审批→执行（幂等）→回滚恢复，不改演示库
 
@@ -94,3 +94,29 @@ docs/DEMO.md（5 分钟演示路径与发布前待验证清单）
 根据结果决定继续/终止/切换路径，真实轨迹落库可查；候选方案仍由
 现有固定策略生成器产生（无 LLM、无 OR-Tools、无自主策略搜索），
 落 DRAFT 后仍需人工审批。设备故障/质量/运输异常暂不支持真分析。
+
+## 阶段二多目标优化（SM-017）
+
+- 资源弧目录（替代共享库存池、调拨盈余、加急整单启用）+ OR-Tools MILP
+  （SCIP 优先、CBC 回退）epsilon-constraint 生成 Pareto 候选，逐套经
+  现有 MRP 引擎二次验证，不一致淘汰并记录原因。
+- OR-Tools 为可选依赖（requirements-optimization.txt；开发/CI 在
+  requirements-dev.txt）：未安装时系统正常启动，Pareto 模式回退固定
+  策略并在结论/轨迹标注 fallback，不冒充优化方案。
+- 成本/风险/交期参数为合成规划假设 planning-assumptions-v1，未经真实
+  企业费率或风险概率校准。优化器无审批/执行/改库存/回滚权限。
+- 种子案例 Pareto：全覆盖 200 台成本 13352 风险 0.30；全覆盖 200 台
+  成本 90540 风险 0.20；部分恢复 151 台成本 668；169 台成本 5341。
+
+## 阶段三 3A LLM 增强层（SM-018）
+
+- `app/llm/`：Provider 抽象、MockProvider、NullProvider、OpenAI 兼容
+  Provider；结构化异常抽取经 Pydantic 与数据库实体/跨实体校验，幻觉
+  实体删除并转澄清，缺失信息不猜测。无 API Key 时明确回退，核心系统
+  与阶段二兼容；真实模型调用未实测，不宣称通过。
+- Prompt Injection 防护：不可信文本只作 JSON 数据字段，系统指令、工具
+  白名单和权限由服务端固定；建议只能在声明分支内重排只读探查，采纳/
+  拒绝及原因写入 AgentRun 轨迹。LLM 不审批、执行、改库存或回滚。
+- Pareto 解释护栏原语：LLM 只给文本模板与结构化指标引用，数字由服务端
+  从真实候选字段渲染；未知引用或数字字面量整段回退模板。完整解释生成
+  仍属 3C。设计见 docs/LLM_STAGE3_DESIGN.md。

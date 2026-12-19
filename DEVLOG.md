@@ -1,5 +1,33 @@
 # 开发日志
 
+## 2026-12-19 SM-018 阶段三 3A LLM 增强层（224 passed，覆盖率 92%）
+- 设计补入工具建议真实作用/采纳拒绝轨迹、Prompt Injection 防护、Pareto
+  结构化指标引用，见 docs/LLM_STAGE3_DESIGN.md。
+- app/llm/ Provider/Mock/Null/OpenAI-compatible、结构化抽取、实体校验、
+  缺失识别；无 Key 明确回退，真实模型未调用、未宣称实测。
+- 有效建议可改变探查顺序，越权建议拒绝；MRP/OR-Tools/审批执行权限未改。
+
+## 2026-12-19 SM-017 阶段二多目标优化（205 passed，覆盖率 93%）
+- 2A 4f1f0aa、2B bec4b9b、2C 92e9395 分阶段提交；2D 硬化与文档。
+- OR-Tools 9.15 实测 SCIP/CBC 可用；缺失时回退固定策略已测。
+- Docker 本环境仍无 docker 命令，镜像未实测，不宣称一键启动。
+
+
+## 2026-12-19 22:04 定时轮：状态核对 + Space 同步（187 passed，93%）
+- 核对：本地已推进至 SM-016（7dc1275，187 测试），远超定时任务正文
+  的 149/SM-013 基线，未重复已完成项；工作区干净，无 git remote，
+  未推 GitHub（等负责人确认）。
+- 复跑全套 pytest --cov=app：187 passed，覆盖率 93%（2225 语句、
+  150 未覆盖）；scripts/demo.py 闭环确认（200→140、延期 14 天→64、
+  组合→200、执行幂等、回滚精确恢复）。
+- 修正文档滞后口径：TEST_REPORT 最近运行/语句数/组成（原写 SM-015、
+  1713 语句）并补 SM-015/016 覆盖说明；TASK_BOARD SM-013 行
+  159→187 测试、覆盖率 94%→93%，标注异常详情截图为 SM-015 前版本
+  待重截（本环境无浏览器二进制，未冒充新图）。
+- Space supplymind 同步至真实状态：交付 2026-12-24、Phase 1-7 完成、
+  SM-014/015/016 完成、187 测试/93%、SM-013 仅剩 Docker 实测与
+  截图重截、未推 GitHub。Docker 仍阻塞，未宣称一键启动已验证。
+
 ## 2026-12-19 SM-016 决策 Agent 阶段一（187 passed，覆盖率 93%）
 - app/decision/：context/playbooks/tools/orchestrator/trace/schemas。
   动态分支：延期可吸收提前终止、替代全覆盖跳过深探查、替代不可用

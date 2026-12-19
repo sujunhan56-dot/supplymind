@@ -9,13 +9,19 @@ module never changes the exception lifecycle.
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import exception_cases as exc_svc
+from ..llm.guard import evaluate_tool_suggestion
+from ..llm.prompts import SUGGESTION_PROMPT_VERSION, suggestion_messages
+from ..llm.provider import LLMError
+from ..llm.schemas import ToolSuggestion
 from ..models import AgentRun
-from .context import build_context
+from .context import build_context, canonical_hash
 from .playbooks import PLAYBOOKS, PLAYBOOK_VERSION, STRATEGY_PARAMS
 from .tools import ToolError, ToolRuntime
 from .trace import create_run, finish_run, make_recorder, run_to_dict
@@ -26,7 +32,15 @@ EPS = 1e-9
 def run_decision(session: Session, exception_code: str, *, actor: str,
                  persist_drafts: bool = False,
                  structured_params: dict | None = None,
-                 idempotency_key: str | None = None) -> dict:
+                 idempotency_key: str | None = None,
+                 optimization_mode: str = "legacy",
+                 preference: str = "balanced",
+                 budget_cap: float | None = None,
+                 lead_cap: float | None = None,
+                 risk_cap: float | None = None,
+                 llm_provider=None) -> dict:
+    if optimization_mode not in ("legacy", "pareto"):
+        raise ValueError(f"未知 optimization_mode: {optimization_mode}")
     if idempotency_key:
         existing = session.scalar(select(AgentRun).where(
             AgentRun.idempotency_key == idempotency_key))
@@ -39,7 +53,19 @@ def run_decision(session: Session, exception_code: str, *, actor: str,
         session, case=case,
         playbook=playbook["name"] if playbook else "unknown",
         version=PLAYBOOK_VERSION, actor=actor, context=context,
-        strategy_params=STRATEGY_PARAMS, idempotency_key=idempotency_key)
+        strategy_params={**STRATEGY_PARAMS,
+                         "optimization_mode": optimization_mode,
+                         "preference": preference,
+                         "budget_cap": budget_cap, "lead_cap": lead_cap,
+                         "risk_cap": risk_cap,
+                         "llm": ({"provider": llm_provider.name,
+                                  "model": llm_provider.model,
+                                  "suggestion_prompt_version":
+                                      SUGGESTION_PROMPT_VERSION}
+                                 if llm_provider is not None
+                                 and getattr(llm_provider, "available", False)
+                                 else None)},
+        idempotency_key=idempotency_key)
     runtime = ToolRuntime(
         session, playbook["tools"] if playbook else ["get_exception_context"],
         make_recorder(session, run))
@@ -48,8 +74,11 @@ def run_decision(session: Session, exception_code: str, *, actor: str,
                             "agent_run_id": run.id}
     t0 = time.monotonic()
     try:
-        status, conclusion = _execute(session, case, context, playbook, runtime,
-                                      persist_drafts)
+        status, conclusion = _execute(
+            session, case, context, playbook, runtime, persist_drafts,
+            optimization_mode=optimization_mode, preference=preference,
+            budget_cap=budget_cap, lead_cap=lead_cap, risk_cap=risk_cap,
+            llm_provider=llm_provider)
     except ToolError as err:
         status = ("NEEDS_CLARIFICATION" if err.code == "NEEDS_CLARIFICATION"
                   else "FAILED")
@@ -69,8 +98,64 @@ def run_decision(session: Session, exception_code: str, *, actor: str,
     return run_to_dict(session, run)
 
 
+def _llm_probe_suggestion(case, context, rt: ToolRuntime, provider,
+                          order_code: str, shortages: dict):
+    """Ask for a probe-order suggestion and record adopt/reject.
+
+    Returns (first_probe_tool, suggestion_record). The suggestion can
+    only reorder read-only probes at this declared branch; it cannot
+    add tools, skip impact analysis, persist, approve, or execute.
+    """
+    allowed = ["probe_substitutes", "probe_transfers", "probe_expedites"]
+    payload = {"branch_point": "resource_probe_order",
+               "allowed_tools": allowed, "order_code": order_code,
+               "shortages": shortages,
+               "description_hash": canonical_hash(
+                   {"description": case.description or ""})}
+    input_hash = canonical_hash({"tool": "llm_tool_suggestion",
+                                 "version": "1", "input": payload})
+    spec = SimpleNamespace(name="llm_tool_suggestion", version="1",
+                           permission="read")
+    started = time.monotonic()
+    record = {"branch_point": "resource_probe_order",
+              "provider": provider.name, "model": provider.model,
+              "prompt_version": SUGGESTION_PROMPT_VERSION}
+    try:
+        result = provider.complete_structured(
+            task="tool_suggestion",
+            messages=suggestion_messages(
+                branch_point="resource_probe_order", allowed_tools=allowed,
+                trusted_state={"order_code": order_code,
+                               "shortages": shortages,
+                               "exception_type": case.type},
+                untrusted_description=case.description or ""),
+            schema_name="ToolSuggestion")
+        suggestion = ToolSuggestion(**result.payload)
+        decision = evaluate_tool_suggestion(
+            suggestion, allowed_tools=allowed,
+            expected_order_code=order_code)
+        record.update(decision)
+        record["usage"] = result.usage
+    except (LLMError, ValidationError) as exc:
+        code = getattr(exc, "code", "INVALID_OUTPUT")
+        record.update({"suggested_tool": None, "args": {}, "reason": "",
+                       "adopted": False,
+                       "decision_reason": f"LLM 建议不可用（{code}），走确定性默认路径",
+                       "error_code": code})
+    duration = (time.monotonic() - started) * 1000
+    rt.record(spec, payload, input_hash, record,
+              "success" if record["adopted"] else "rejected",
+              record["decision_reason"], duration,
+              record.get("error_code", ""))
+    first = record["suggested_tool"] if record["adopted"] \
+        else "probe_substitutes"
+    return first, record
+
+
 def _execute(session, case, context, playbook, rt: ToolRuntime,
-             persist_drafts: bool):
+             persist_drafts: bool, optimization_mode: str = "legacy",
+             preference: str = "balanced", budget_cap=None, lead_cap=None,
+             risk_cap=None, llm_provider=None):
     rt.call("get_exception_context", {"exception_code": case.code},
             f"异常类型={case.type}，来源={case.source}，进入对应 Playbook")
     if playbook is None:
@@ -121,30 +206,68 @@ def _execute(session, case, context, playbook, rt: ToolRuntime,
 
     shortages = {r["material_code"]: r["net_shortage"]
                  for r in impact["leaf_shortages"]}
-    sub = rt.call("probe_substitutes", {"order_code": order_code},
-                  "先探查已验证替代料覆盖能力")
+    llm_suggestions = []
+    first_probe = "probe_substitutes"
+    if llm_provider is not None and getattr(llm_provider, "available", False):
+        first_probe, suggestion_record = _llm_probe_suggestion(
+            case, context, rt, llm_provider, order_code, shortages)
+        llm_suggestions.append(suggestion_record)
+
+    probe_reasons = {
+        "probe_substitutes": "探查已验证替代料覆盖能力",
+        "probe_transfers": "探查跨工厂调拨盈余",
+        "probe_expedites": "探查逾期采购单加急能力",
+    }
+    probe_results = {}
+
+    def run_probe(tool: str, reason: str | None = None):
+        probe_results[tool] = rt.call(
+            tool, {"order_code": order_code}, reason or probe_reasons[tool])
+        return probe_results[tool]
+
+    run_probe(first_probe,
+              "采纳 LLM 工具建议，先探查该资源路径"
+              if llm_suggestions and llm_suggestions[0]["adopted"]
+              and first_probe != "probe_substitutes" else None)
+    sub = probe_results.get("probe_substitutes") or run_probe(
+        "probe_substitutes")
     sub_cover = sub["cover_by_material"]
     fully_by_sub = all(sub_cover.get(code, 0.0) >= need - EPS
                        for code, need in shortages.items())
-    if fully_by_sub:
-        reason = "替代料可完全覆盖全部叶子缺口，跳过调拨/加急深度探查"
+    remaining_probes = [tool for tool in (
+        "probe_substitutes", "probe_transfers", "probe_expedites")
+        if tool not in probe_results]
+    if optimization_mode == "pareto":
+        # Pareto needs the complete arc catalog: probe all resources
+        # even when substitute alone covers (trace records this).
+        for tool in remaining_probes:
+            run_probe(tool, "Pareto 模式需完整资源弧目录，探查全部资源")
+    elif fully_by_sub:
+        pass  # substitute covers: skip remaining deep probes
     else:
-        if sub["available"]:
-            reason = "替代料只能部分覆盖，继续探查调拨与加急"
-        else:
-            reason = "替代料不可用，转向调拨与加急路径"
-        rt.call("probe_transfers", {"order_code": order_code}, reason)
-        rt.call("probe_expedites", {"order_code": order_code},
-                "探查逾期采购单加急能力")
+        reason = ("替代料只能部分覆盖，继续探查其余资源路径"
+                  if sub["available"] else
+                  "替代料不可用，转向其余资源路径")
+        for tool in remaining_probes:
+            run_probe(tool, reason)
 
     ctx = rt.probe_context
-    gen = rt.call("generate_candidate_plans",
-                  {"order_code": order_code,
-                   "probe_fingerprint": ctx.fingerprint()},
-                  "用探查确认的资源生成候选（固定策略集，不含未探查/不可用资源）")
+    if optimization_mode == "pareto":
+        gen = rt.call("optimize_candidate_plans",
+                      {"order_code": order_code,
+                       "probe_fingerprint": ctx.fingerprint(),
+                       "preference": preference,
+                       "budget_cap": budget_cap, "lead_cap": lead_cap,
+                       "risk_cap": risk_cap},
+                      "多目标 MILP 生成 Pareto 候选并经 MRP 二次验证")
+    else:
+        gen = rt.call("generate_candidate_plans",
+                      {"order_code": order_code,
+                       "probe_fingerprint": ctx.fingerprint()},
+                      "用探查确认的资源生成候选（固定策略集，不含未探查/不可用资源）")
     candidates = gen["candidates"]
     rt.call("compare_plans", {"order_code": order_code},
-            "按现有固定权重比较候选并给出推荐依据")
+            "比较候选并给出推荐依据")
     best = candidates[0] if candidates else None
     plan_codes = []
     if persist_drafts and candidates:
@@ -162,7 +285,15 @@ def _execute(session, case, context, playbook, rt: ToolRuntime,
             "recommended_strategy": best["strategy"],
             "candidates": candidates, "plan_codes": plan_codes,
             "unavailable_strategies": ctx.unavailable,
-            "capability": "动态编排+固定策略候选，无自主策略搜索/多目标优化"}
+            "optimization_mode": optimization_mode,
+            "llm_suggestions": llm_suggestions,
+            "optimizer_mode": gen.get("mode", "legacy"),
+            "fallback_reason": gen.get("fallback_reason"),
+            "capability": ("动态编排+多目标优化 Pareto 候选（MRP 验证）"
+                           if gen.get("mode") == "pareto" else
+                           "动态编排+固定策略候选"
+                           + ("（优化不可用已回退）"
+                              if gen.get("mode") == "fallback_legacy" else ""))}
     return "COMPLETED_INFEASIBLE", {
         "summary": "当前约束下无法完全恢复生产能力"
                    + (f"，最高可产 {best['producible_after']}/{best['planned_qty']}"
@@ -172,4 +303,10 @@ def _execute(session, case, context, playbook, rt: ToolRuntime,
                                      if best else shortages),
         "candidates": candidates, "plan_codes": plan_codes,
         "unavailable_strategies": ctx.unavailable,
-        "capability": "动态编排+固定策略候选，无自主策略搜索/多目标优化"}
+        "optimization_mode": optimization_mode,
+        "llm_suggestions": llm_suggestions,
+        "optimizer_mode": gen.get("mode", "legacy"),
+        "fallback_reason": gen.get("fallback_reason"),
+        "capability": ("动态编排+多目标优化 Pareto 候选（MRP 验证）"
+                       if gen.get("mode") == "pareto" else
+                       "动态编排+固定策略候选")}

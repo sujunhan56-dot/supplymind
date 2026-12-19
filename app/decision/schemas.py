@@ -33,3 +33,13 @@ class GenerateIn(_In):
 class PersistIn(_In):
     order_code: str = Field(min_length=1)
     candidate_count: int = Field(ge=1, le=20)
+
+
+class OptimizeIn(_In):
+    order_code: str = Field(min_length=1)
+    probe_fingerprint: str = Field(min_length=1)
+    preference: str = Field(default="balanced",
+                            pattern="^(balanced|cost|lead|risk)$")
+    budget_cap: float | None = Field(default=None, gt=0)
+    lead_cap: float | None = Field(default=None, ge=0)
+    risk_cap: float | None = Field(default=None, ge=0, le=1)

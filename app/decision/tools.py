@@ -17,8 +17,8 @@ from ..engine import DataIntegrityError, ImpactAnalyzer
 from ..models import Material, ProductionOrder, PurchaseOrder, Supplier
 from ..plans import PlanError, PlanGenerator, ProbeContext
 from .context import canonical_hash
-from .schemas import (ContextIn, GenerateIn, OrderImpactIn, PersistIn,
-                      ProbeIn, SupplierDelayIn)
+from .schemas import (ContextIn, GenerateIn, OptimizeIn, OrderImpactIn,
+                      PersistIn, ProbeIn, SupplierDelayIn)
 
 TOOL_VERSION = "1"
 MAX_CALLS = 12
@@ -77,6 +77,9 @@ class ToolRuntime:
                 "compare_plans", "read", ProbeIn, self._compare),
             "generate_candidate_plans": ToolSpec(
                 "generate_candidate_plans", "generate", GenerateIn, self._generate),
+            "optimize_candidate_plans": ToolSpec(
+                "optimize_candidate_plans", "generate", OptimizeIn,
+                self._optimize),
             "persist_draft_plans": ToolSpec(
                 "persist_draft_plans", "write_draft", PersistIn, self._persist),
         }
@@ -244,6 +247,68 @@ class ToolRuntime:
                     "score": c["score"], "fully_covers": c["fully_covers"],
                     "remaining_leaf_shortages": c["remaining_leaf_shortages"],
                 } for c in self.candidates]}
+
+    @staticmethod
+    def _candidate_summary(candidates):
+        return [{
+            "strategy": c["strategy"], "title": c["title"],
+            "rank": c["rank"], "recommended": c["recommended"],
+            "producible_before": c["producible_before"],
+            "producible_after": c["producible_after"],
+            "planned_qty": c["planned_qty"],
+            "total_cost": c["total_cost"], "risk_score": c["risk_score"],
+            "lead_time_impact_days": c["lead_time_impact_days"],
+            "score": c["score"], "fully_covers": c["fully_covers"],
+            "remaining_leaf_shortages": c["remaining_leaf_shortages"],
+            "optimizer": c.get("optimizer"),
+            "residual_split": c.get("residual_split"),
+            "actions": [{"action_type": a["action_type"],
+                         "material_id": a["material_id"],
+                         "qty": a["qty"], "cover_qty": a["cover_qty"],
+                         "total_cost": round(a["total_cost"], 2)}
+                        for a in c["actions"]],
+        } for c in candidates]
+
+    def _optimize(self, inp: OptimizeIn) -> dict:
+        """Stage-2 Pareto optimisation. Compute-only (generate tier):
+        no persistence, no inventory/approval/execution access.
+        Optimiser failure falls back to legacy fixed strategies and is
+        labelled fallback, never presented as optimised."""
+        from ..optimization.catalog import build_catalog
+        from ..optimization.pareto import optimize_candidates
+        from ..optimization.solver import (OptimizerInfeasible,
+                                           OptimizerTimeout,
+                                           OptimizerUnavailable)
+        order = self._order(inp.order_code)
+        ctx = self._ensure_probe_context(order)
+        if inp.probe_fingerprint != ctx.fingerprint():
+            raise ToolError("VALIDATION_ERROR",
+                            "探查指纹不一致，拒绝用过期探查结果优化")
+        catalog = build_catalog(self.generator, order, ctx.shortages)
+        try:
+            result = optimize_candidates(
+                self.generator, order, catalog,
+                budget_cap=inp.budget_cap, lead_cap=inp.lead_cap,
+                risk_cap=inp.risk_cap, preference=inp.preference,
+                force_unavailable=getattr(self, "force_optimizer_unavailable",
+                                          False))
+        except (OptimizerUnavailable, OptimizerTimeout,
+                OptimizerInfeasible) as exc:
+            self.candidates = self.generator.generate(order, probe_context=ctx)
+            return {"order_code": inp.order_code, "mode": "fallback_legacy",
+                    "fallback_reason": str(exc),
+                    "probe_fingerprint": ctx.fingerprint(),
+                    "candidates": self._candidate_summary(self.candidates)}
+        self.candidates = result["candidates"]
+        return {"order_code": inp.order_code, "mode": "pareto",
+                "solver": result["solver"], "solves": result["solves"],
+                "verified": result["verified"],
+                "dominated_eliminated": result["dominated_eliminated"],
+                "mrp_eliminated": result["mrp_eliminated"],
+                "assumption_version": result["assumption_version"],
+                "catalog_fingerprint": result["catalog_fingerprint"],
+                "probe_fingerprint": ctx.fingerprint(),
+                "candidates": self._candidate_summary(self.candidates)}
 
     def _compare(self, inp: ProbeIn) -> dict:
         ranked = sorted(self.candidates, key=lambda c: c["rank"])
