@@ -1,0 +1,109 @@
+# 开发日志
+
+## 2026-12-19 SM-013 覆盖率实测 + 发布口径守卫（155 passed，95%）
+- 核对：Space supplymind 已同步真实状态（交付 2026-12-24、Phase 1-7
+  完成、SM-013 阻塞、未推 GitHub），演示脚本/README 发布版/DEMO.md
+  已完成，本轮不重复；复跑 pytest 152 + demo.py 闭环确认无误。
+- 增量：装 pytest-cov 并写入 requirements-dev.txt，实测 app 覆盖率
+  95%（1264 语句、69 未覆盖，agent 88% 最低）；新增 3 个静态守卫
+  测试——compose 与 app 环境变量/端口契约、CI 全套测试配置、README
+  发布口径（合成数据/非 React/镜像未实测/LLM 不算库存）。总计 155。
+- 文档口径 152→155 同步 README/TEST_REPORT/TASK_BOARD/PROJECT_PLAN/
+  ARCHITECTURE/DEMO；BLOCKERS 补截图阻塞。Docker/截图仍阻塞
+  （云端无 Docker/无头浏览器），未宣称一键启动已验证。未推 GitHub。
+
+## 2026-12-19 SM-013 演示/发布清单（152 passed 复跑确认）
+- 核对：Space supplymind 已同步真实状态（交付 2026-12-24、Phase 1-7
+  完成、152 测试、SM-013 阻塞、未推 GitHub），本轮不重复同步。
+- 新增 docs/DEMO.md：5 分钟演示路径（pytest/demo.py 期望输出/
+  Dashboard 点击路径/Agent 示例问法）与发布前待验证清单
+  （Docker 实测、截图、GitHub CI 的具体步骤与改口径条件）。
+- 截图尝试：本环境无浏览器二进制，试装 Playwright 后
+  `playwright install chromium` 下载失败，已卸载，截图仍阻塞，
+  未用静态图冒充。Docker 仍无，未宣称一键启动已验证。
+- 口径修正：ARCHITECTURE 测试数 149→152，TEST_REPORT 最近运行
+  标注更新，README 文档清单加 DEMO.md。未推 GitHub。
+
+## 2026-12-19 SM-013 发布就绪部分（152 passed）
+- 并行轮已提交 SM-011/012（149 测试，612c96c）；本轮复跑确认后接
+  SM-013 可做部分，不重复认领。
+- scripts/demo.py：内存库端到端闭环（影响 200→140、延期 14 天→64、
+  Agent 无 Key 回答、5 候选方案、职责分离审批、执行幂等重放、
+  回滚后库存与执行前快照精确一致），不改演示库。
+- Dockerfile 加非 root 用户与 /health 健康检查，新增 .dockerignore；
+  tests/test_demo_and_release.py +3（演示数字 + Docker 静态断言，
+  明确标注静态、未实测 build）。总计 152 passed。
+- 仍阻塞：Docker 镜像实测（云端无 Docker）、Dashboard 截图
+  （无无头浏览器）、GitHub 发布（等负责人确认）。未推 GitHub。
+
+## 2026-12-19 SM-011/012 Agent + Dashboard（149 passed）
+- 先认领提交 5819868（SM-011/012 标进行中），防 20:04 定时轮重复选。
+- SM-011 app/agent.py：无 Key 规则解析，6 类意图（供应商延期/订单
+  缺口可产/生成处置方案/BOM 展开/异常总览/数据完整性）；物料别名、
+  城市→订单、阿拉伯+中文数字天数/周；数字全部调用 engine/plans
+  （延期14天 140→64、上海缺口电芯 46296+域控制器 5、组合方案
+  140→200 均与引擎直算一致并有等值断言）；默认订单/“电芯=M001”
+  等假设在 assumptions 明示；无法解析/缺槽位返回 unsupported/
+  needs_clarification+示例，“半个月”不假设天数；批准/执行/回滚/
+  改库存请求拒绝。端点 POST /agent/ask、GET /agent/capabilities。
+  默认方案预览不落库，persist_plans=true 才存 DRAFT。
+- SM-012 Dashboard：app/static/index.html，FastAPI 静态托管原生
+  HTML/JS 单页（无 CDN/无构建链，页面与 README 明示非 React，
+  DECISIONS D13）；异常总览 KPI+订单表、BOM 多级依赖、方案对比+
+  审批按钮（职责分离提示、幂等键、乐观锁 version）、执行/回滚
+  记录（新增 GET /executions）与审计日志、Agent 提问框；合成数据
+  页眉明示。实测：uvicorn 起服务 curl /dashboard 200，生成→校验→
+  提交→批准（换人）→执行→回滚全流程 200，executions/audit 有记录。
+- 口径修正：PROJECT_PLAN 30天→5天冲刺（2026-12-19 启动、目标
+  2026-12-24），README/ARCHITECTURE/DECISIONS 同步 Phase 6/7 与
+  149 测试。新增 Agent 33 + Dashboard 6 测试，总计 149 passed。
+- SM-013 仍阻塞：本环境无 Docker（which docker 无），镜像未实测。
+- 未推 GitHub（等负责人确认）。
+
+## 2026-12-19 SM-010 测试加固（110 passed）
+- 并行冲突处理：本轮原选 SM-008 并写了另一套 app/planner.py，期间另一轮
+  已提交 Day 3-4（app/plans.py + app/workflow.py，51 tests）。二选一保留
+  已提交实现，删除未提交的 planner.py 并还原其 main.py 改动，避免双引擎。
+- 转做下一最高优先级 SM-010：审计 Phase 4/5 后修复 5 处问题——幂等重放
+  回滚后仍报 EXECUTED（改为报当前状态）；回滚一致性改用快照基线
+  （allocated_before/dst_on_hand_before/拆分数量，部分消耗也拒绝）；
+  可行性校验按共享资源累计（多动作不得联合超额预留/调拨/加急）；
+  替代料可用量扣除替代料自身订单需求；audit-logs 负 limit 不再等于
+  全量、空 actor/created_by/idempotency_key 在 API 层 422。
+- 新增 tests/test_hardening.py + test_api_hardening.py 共 59 例：
+  引擎异常数据、方案成本手算、状态机守卫、累计校验、回滚基线、
+  双会话乐观锁冲突、API 校验。总计 110 passed。
+- 未推 GitHub（等负责人确认）。
+
+## 2026-12-19 Day 3-4（5 天冲刺）
+- Day 3 方案引擎 app/plans.py：合法替代料（仅 validated、按可用量/ratio
+  封顶）、跨厂调拨（调出厂富余=可用-本厂订单净需求，保护调出厂）、
+  采购加急（晚到 PO 提前至交期）、拆分交付、替代+调拨组合；每套方案
+  用 engine.extra_available 跑 MRP 模拟验证可产数，成本用 PO 真实单价+
+  显式规划假设，排序规则 70%满足率+20%成本+10%风险。
+  上海单：组合 140->200 全覆盖（成本 13352），调拨 194，加急 195
+  （M400 仍缺 5，诚实报告），替代 163，拆分 140+60 延期 12 天。
+- Day 4 审批执行 app/workflow.py：状态机六态、审批人与创建人职责分离、
+  执行/回滚幂等键（重放不重复应用）、乐观锁 version 条件更新、执行前
+  复核可行性、单事务应用（调拨移库存/替代预留 allocated/加急改 ETA/
+  拆分建子订单）、快照补偿回滚+一致性检查（库存被消耗则拒绝回滚）、
+  全程审计日志。新增 plans/plan_actions/execution_records 三表。
+- API 新增 10 端点：plans/generate、plans 列表/详情、validate/submit/
+  approve/reject/execute/rollback、audit-logs。冲突 409、业务拒绝 422。
+- 测试 51 passed（原 19 + 方案 11 + 工作流 16 + API 5）。
+- 注意：定时轮曾并行写 app/planner.py（另一套方案引擎，未提交、未纳入
+  本次提交），需与本实现二选一，避免双引擎。
+- 未推 GitHub（等负责人确认）。
+
+## 2026-12-19 Phase 1-3
+- 环境：Python 3.12.3、Node 24、git 2.43；云端无 Docker（记录未验证）。
+- 建项目骨架、依赖 venv、CI、Dockerfile/compose（未实测 build）。
+- 领域模型 10 表；合成数据集：上海/合肥双工厂、EV-X1 三级 BOM
+  （电池包→模组→电芯等）、电芯短缺、PO 延期、库存不平衡、替代料。
+- 影响引擎：BOM 展开（含报废率、路径追溯）、环检测阻止计算、单位/
+  断链校验、MRP 净需求、净缺口、可产数量二分、供应商延期对比、
+  数据完整性检查。API 6 个端点。
+- 实测演示：上海单计划 200 台可产 140 台；电芯延期 14 天可产 64 台。
+- 测试 19 passed（引擎 13 + API 6）。修复内存 SQLite 多连接空库问题
+  （StaticPool）。
+- 未推 GitHub（等负责人确认）。

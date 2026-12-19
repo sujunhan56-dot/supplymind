@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SupplyMind Dashboard — 供应链异常处置（合成数据）</title>
+<style>
+body{font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:0;background:#f4f6f9;color:#1c2733}
+header{background:#12314e;color:#fff;padding:18px 24px}
+header h1{margin:0;font-size:22px} header p{margin:6px 0 0;opacity:.85;font-size:13px}
+.badge{display:inline-block;background:#f5a623;color:#222;border-radius:4px;padding:1px 8px;font-weight:600}
+main{max-width:1180px;margin:0 auto;padding:18px}
+section{background:#fff;border-radius:10px;padding:16px 18px;margin-bottom:16px;box-shadow:0 1px 4px rgba(0,0,0,.08)}
+h2{margin:0 0 12px;font-size:17px}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{border-bottom:1px solid #e5eaf0;padding:6px 8px;text-align:left;vertical-align:top}
+th{background:#eef3f8}
+.kpis{display:flex;gap:12px;flex-wrap:wrap}
+.kpi{flex:1;min-width:150px;background:#eef3f8;border-radius:8px;padding:12px}
+.kpi b{font-size:24px;display:block}
+.risk{color:#c0392b;font-weight:700}.ok{color:#1e8449;font-weight:700}
+button{background:#1668b4;color:#fff;border:0;border-radius:6px;padding:6px 12px;cursor:pointer;margin:2px}
+button:disabled{background:#9db8cc;cursor:not-allowed}
+button.ghost{background:#eef3f8;color:#12314e}
+input,select{padding:6px 8px;border:1px solid #c4d0dc;border-radius:6px}
+#msg{white-space:pre-wrap;background:#fffbe6;border:1px solid #f0d98c;border-radius:8px;padding:10px;display:none;margin-bottom:16px;font-size:13px}
+.small{font-size:12px;color:#5b6b7a}.indent{color:#5b6b7a}
+</style>
+</head>
+<body>
+<header>
+<h1>SupplyMind — 供应链异常处置 Dashboard</h1>
+<p><span class="badge">合成演示数据</span> 全部数字来自后端确定性引擎（BOM/MRP/方案/审批），无 LLM 参与计算，无需 API Key。
+前端形态：FastAPI 静态托管的原生 HTML/JS 单页（非 React，见 README）。</p>
+</header>
+<main>
+<div id="msg"></div>
+
+<section id="agent-section">
+<h2>规则 Agent 提问（无 Key）</h2>
+<input id="agent-q" size="46" value="电芯供应商延期14天会有什么影响？">
+<button onclick="askAgent()">提问</button>
+<span class="small">示例：上海订单缺多少料 / 生成处置方案 / EV-X1 生产200台需要哪些物料</span>
+<pre id="agent-a" class="small" style="white-space:pre-wrap"></pre>
+</section>
+
+<section id="overview-section">
+<h2>异常总览</h2>
+<div class="kpis" id="kpis"></div>
+<table><thead><tr><th>订单</th><th>产品</th><th>计划/可产</th><th>交期</th><th>叶子缺口物料</th><th>状态</th></tr></thead>
+<tbody id="orders"></tbody></table>
+<p class="small" id="integrity"></p>
+</section>
+
+<section id="bom-section">
+<h2>BOM 依赖（多级展开，含报废率）</h2>
+<label>产品 <input id="bom-code" value="EV-X1" size="10"></label>
+<label>数量 <input id="bom-qty" type="number" value="200" min="0" style="width:80px"></label>
+<button onclick="loadBom()">展开</button>
+<table><thead><tr><th>层级</th><th>物料</th><th>类型</th><th>毛需求</th><th>依赖路径</th></tr></thead>
+<tbody id="bom"></tbody></table>
+</section>
+
+<section id="plans-section">
+<h2>方案对比与审批管理</h2>
+<label>订单 <input id="plan-order" value="WO-2027-001" size="14"></label>
+<label>操作人 <input id="actor" value="planner" size="12"></label>
+<button onclick="generatePlans()">生成处置方案（保存草稿）</button>
+<button class="ghost" onclick="loadPlans()">刷新方案列表</button>
+<p class="small">审批职责分离：审批人不能与创建人相同，审批时请把操作人改成另一人（如 manager）。
+执行/回滚带幂等键，重复点击不会重复应用。</p>
+<table><thead><tr><th>ID/策略</th><th>状态</th><th>可产 前→后</th><th>成本(元)</th><th>风险</th><th>交期影响</th><th>评分</th><th>动作明细</th><th>操作</th></tr></thead>
+<tbody id="plans"></tbody></table>
+</section>
+
+<section id="records-section">
+<h2>执行 / 回滚记录与审计日志</h2>
+<button class="ghost" onclick="loadRecords()">刷新记录</button>
+<table><thead><tr><th>类型</th><th>方案ID</th><th>操作人</th><th>幂等键</th><th>时间</th></tr></thead>
+<tbody id="executions"></tbody></table>
+<table style="margin-top:12px"><thead><tr><th>审计动作</th><th>实体</th><th>操作人</th><th>详情</th><th>时间</th></tr></thead>
+<tbody id="audit"></tbody></table>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const num=n=>Number(n).toLocaleString("zh-CN",{maximumFractionDigits:2});
+function showMsg(t){const m=$("msg");m.style.display="block";m.textContent=t;}
+async function api(path,opts){const r=await fetch(path,opts);const body=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error((body.detail||r.status)+"");return body;}
+const post=(path,data)=>api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
+
+async function askAgent(){try{const r=await post("/agent/ask",{text:$("agent-q").value});
+  $("agent-a").textContent=(r.supported?"":"[不支持] ")+r.answer+
+    (r.assumptions&&r.assumptions.length?"\n假设："+r.assumptions.join("；"):"")+
+    "\n意图："+(r.intent||"-")+"｜LLM 参与：否｜数据：合成演示数据";
+ }catch(e){showMsg("Agent 请求失败："+e.message);}}
+
+async function loadOverview(){const d=await api("/overview");
+  const atRisk=d.orders.filter(o=>o.at_risk).length;
+  $("kpis").innerHTML=[["工厂",d.factories.map(f=>f.name).join(" / ")],
+    ["未完成订单",d.orders.length],["交期风险订单",atRisk],
+    ["在途采购单",d.open_purchase_orders],["数据问题",d.integrity_issues.length]]
+    .map(([k,v])=>`<div class="kpi"><span class="small">${esc(k)}</span><b>${esc(v)}</b></div>`).join("");
+  $("orders").innerHTML=d.orders.map(o=>`<tr><td>${esc(o.order_code)}</td><td>${esc(o.product_code)}</td>
+    <td>${num(o.planned_qty)} / ${num(o.producible_qty)}</td><td>${esc(o.due_date)}</td>
+    <td>${esc(o.leaf_shortages.join(", ")||"无")}</td>
+    <td class="${o.at_risk?"risk":"ok"}">${o.at_risk?"有风险":"正常"}</td></tr>`).join("");
+  $("integrity").textContent="数据完整性问题："+(d.integrity_issues.map(i=>i.detail).join("；")||"无");}
+
+async function loadBom(){try{const code=encodeURIComponent($("bom-code").value.trim());
+  const d=await api(`/bom/${code}/expand?qty=${encodeURIComponent($("bom-qty").value)}`);
+  $("bom").innerHTML=d.requirements.map(r=>`<tr><td>${"— ".repeat(Math.max(0,r.level-1))}L${r.level}</td>
+    <td>${esc(r.name)} (${esc(r.code)})</td><td>${esc(r.kind)}</td>
+    <td>${num(r.gross_qty)} ${esc(r.unit)}</td>
+    <td class="small">${esc(r.paths.join(" ; "))}</td></tr>`).join("");
+ }catch(e){showMsg("BOM 展开失败："+e.message);}}
+
+const NEXT={DRAFT:["validate"],VALIDATED:["submit"],PENDING_APPROVAL:["approve","reject"],
+  APPROVED:["execute"],EXECUTED:["rollback"],REJECTED:[],ROLLED_BACK:[]};
+const LABEL={validate:"校验",submit:"提交审批",approve:"批准",reject:"驳回",execute:"执行",rollback:"回滚"};
+async function loadPlans(){const d=await api("/plans");
+  $("plans").innerHTML=d.plans.map(p=>`<tr><td>#${p.id} ${esc(p.title)}<br><span class="small">${esc(p.strategy)} · 创建人 ${esc(p.created_by)} · v${p.version}</span></td>
+    <td>${esc(p.status)}</td><td>${num(p.producible_before)} → ${num(p.producible_after)} / ${num(p.planned_qty)}</td>
+    <td>${num(p.total_cost)}</td><td>${num(p.risk_score)}</td><td>${p.lead_time_impact_days} 天</td><td>${num(p.score)}</td>
+    <td class="small">${p.actions.map(a=>esc(a.action_type+" "+(a.substitute||a.material||"")+" ×"+num(a.qty))).join("<br>")}</td>
+    <td>${(NEXT[p.status]||[]).map(a=>`<button onclick="transition(${p.id},'${a}',${p.version})">${LABEL[a]}</button>`).join("")}</td></tr>`).join("")
+    ||'<tr><td colspan="9">暂无方案，先点“生成处置方案”。</td></tr>';}
+async function generatePlans(){try{const code=encodeURIComponent($("plan-order").value.trim());
+  const d=await post(`/orders/${code}/plans/generate`,{created_by:$("actor").value.trim()||"planner",persist:true});
+  showMsg(d.message||`已生成 ${d.plans.length} 套草稿方案（未执行，库存未动）。`);await loadPlans();
+ }catch(e){showMsg("生成方案失败："+e.message);}}
+async function transition(id,action,version){const actor=$("actor").value.trim();
+  if(!actor){showMsg("请先填操作人。");return;}
+  const body=(action==="execute"||action==="rollback")
+    ?{actor,idempotency_key:`dash-${action}-${id}-${Date.now()}`,expected_version:version}
+    :{actor,expected_version:version,reason:""};
+  try{await post(`/plans/${id}/${action}`,body);showMsg(`方案 #${id} ${LABEL[action]} 成功。`);
+  }catch(e){showMsg(`方案 #${id} ${LABEL[action]} 被拒绝：${e.message}`);}
+  await Promise.all([loadPlans(),loadRecords(),loadOverview()]);}
+
+async function loadRecords(){const [ex,au]=await Promise.all([api("/executions"),api("/audit-logs?limit=30")]);
+  $("executions").innerHTML=ex.records.map(r=>`<tr><td>${esc(r.kind)}</td><td>#${r.plan_id}</td>
+    <td>${esc(r.actor)}</td><td class="small">${esc(r.idempotency_key)}</td><td>${esc(r.created_at)}</td></tr>`).join("")
+    ||'<tr><td colspan="5">暂无执行/回滚记录。</td></tr>';
+  $("audit").innerHTML=au.logs.map(r=>`<tr><td>${esc(r.action)}</td><td>${esc(r.entity)}</td>
+    <td>${esc(r.actor)}</td><td class="small">${esc(r.detail)}</td><td>${esc(r.created_at)}</td></tr>`).join("")
+    ||'<tr><td colspan="5">暂无审计日志。</td></tr>';}
+
+Promise.all([loadOverview(),loadBom(),loadPlans(),loadRecords()])
+  .catch(e=>showMsg("加载失败："+e.message));
+</script>
+</body>
+</html>

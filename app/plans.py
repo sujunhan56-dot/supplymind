@@ -1,0 +1,349 @@
+"""Disposition plan engine (Phase 4 / Day 3).
+
+Generates 2-4 candidate plans for a production order with leaf shortages:
+validated substitute, cross-factory transfer, purchase expedite, split
+delivery, and a combined plan when single levers cannot close the gap.
+
+Every quantity is computed by deterministic Python from BOM / inventory /
+purchase-order rows (via ImpactAnalyzer simulation with extra_available).
+Costs use explicit planning assumptions below plus real PO unit prices
+where they exist. No LLM is involved in any number.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .engine import EPS, DataIntegrityError, ImpactAnalyzer
+from .models import (
+    Factory, Inventory, Material, Plan, PlanAction, ProductionOrder,
+    PurchaseOrder, Substitute,
+)
+
+# --- explicit synthetic planning assumptions (documented in DECISIONS.md) ---
+FALLBACK_UNIT_PRICE = {"M002": 3.6}        # CNY/unit when no PO price exists
+SUBSTITUTE_SWITCH_COST_RATE = 0.02         # of substitute value: revalidation/handling
+TRANSFER_FIXED_COST = 800.0                # CNY per cross-factory shipment
+TRANSFER_COST_RATE = 0.08                  # of material value: freight + handling
+EXPEDITE_FIXED_COST = 5000.0               # CNY per expedited PO
+EXPEDITE_PREMIUM_RATE = 0.25               # of PO value: air freight / overtime
+SPLIT_DELAY_PENALTY_PER_VEHICLE_DAY = 1200.0
+RISK = {"substitute": 0.30, "transfer": 0.20, "split": 0.60}
+LEAD_DAYS = {"substitute": 1, "transfer": 2, "expedite": 0}
+
+
+class PlanError(ValueError):
+    pass
+
+
+def unit_price(session: Session, material: Material) -> float:
+    """Latest open PO price for the material, else documented fallback."""
+    po = session.scalar(select(PurchaseOrder).where(
+        PurchaseOrder.material_id == material.id,
+        PurchaseOrder.status == "open").order_by(PurchaseOrder.id.desc()))
+    if po is not None and po.unit_price > 0:
+        return po.unit_price
+    if material.code in FALLBACK_UNIT_PRICE:
+        return FALLBACK_UNIT_PRICE[material.code]
+    raise PlanError(f"物料 {material.code} 无采购价格且无规划假设价，无法估算成本")
+
+
+def _usable(inv: Inventory | None) -> float:
+    if inv is None:
+        return 0.0
+    return max(0.0, inv.on_hand - inv.allocated - inv.safety_stock)
+
+
+class PlanGenerator:
+    def __init__(self, session: Session):
+        self.session = session
+        self.analyzer = ImpactAnalyzer(session)
+        self.materials = self.analyzer.bom.materials
+
+    # ---------- surplus available at other factories ----------
+    def donor_surplus(self, material_id: int, exclude_factory_id: int) -> list[dict]:
+        """Usable stock at other factories minus what their own open orders
+        still need from stock (demand net of on-time inbound). Conservative:
+        a transfer may never starve the donor factory's own orders."""
+        out = []
+        factories = list(self.session.scalars(select(Factory).where(
+            Factory.id != exclude_factory_id)))
+        for factory in factories:
+            inv = self.session.scalar(select(Inventory).where(
+                Inventory.factory_id == factory.id,
+                Inventory.material_id == material_id))
+            usable = _usable(inv)
+            if usable <= EPS:
+                continue
+            own_need = 0.0
+            for order in self.session.scalars(select(ProductionOrder).where(
+                    ProductionOrder.factory_id == factory.id,
+                    ProductionOrder.status.in_(["planned", "released"]))):
+                row = next((m for m in self.analyzer.analyze_order(order)["materials"]
+                            if m["material_id"] == material_id), None)
+                if row:
+                    own_need += max(0.0, row["demand"] - row["in_transit_on_time"])
+            surplus = max(0.0, usable - own_need)
+            if surplus > EPS:
+                out.append({"factory": factory, "usable": usable,
+                            "own_need": own_need, "surplus": surplus})
+        return sorted(out, key=lambda d: -d["surplus"])
+
+    # ---------- individual levers ----------
+    def _substitute_actions(self, order, shortages) -> list[dict]:
+        actions = []
+        for row in shortages:
+            for sub in self.session.scalars(select(Substitute).where(
+                    Substitute.material_id == row["material_id"],
+                    Substitute.validated.is_(True))):
+                inv = self.session.scalar(select(Inventory).where(
+                    Inventory.factory_id == order.factory_id,
+                    Inventory.material_id == sub.substitute_id))
+                usable = _usable(inv)
+                # The substitute may itself feed other open orders at this
+                # factory; only stock beyond that need may be switched.
+                for other in self.session.scalars(select(ProductionOrder).where(
+                        ProductionOrder.factory_id == order.factory_id,
+                        ProductionOrder.status.in_(["planned", "released"]),
+                        ProductionOrder.id != order.id)):
+                    row_o = next((m for m in self.analyzer.analyze_order(other)["materials"]
+                                  if m["material_id"] == sub.substitute_id), None)
+                    if row_o:
+                        usable -= max(0.0, row_o["demand"] - row_o["in_transit_on_time"])
+                usable = max(0.0, usable)
+                if usable <= EPS or sub.ratio <= 0:
+                    continue
+                cover = min(row["net_shortage"], usable / sub.ratio)
+                qty = cover * sub.ratio
+                price = unit_price(self.session, self.materials[sub.substitute_id])
+                cost = qty * price * SUBSTITUTE_SWITCH_COST_RATE
+                actions.append({
+                    "action_type": "substitute", "material_id": row["material_id"],
+                    "substitute_id": sub.substitute_id, "qty": qty,
+                    "cover_qty": cover, "unit_cost": price * SUBSTITUTE_SWITCH_COST_RATE,
+                    "total_cost": cost,
+                    "detail": {"ratio": sub.ratio, "validated": True,
+                               "note": sub.note, "substitute_usable": usable}})
+        return actions
+
+    def _transfer_actions(self, order, shortages, remaining: dict[int, float]) -> list[dict]:
+        actions = []
+        for row in shortages:
+            need = remaining.get(row["material_id"], row["net_shortage"])
+            if need <= EPS:
+                continue
+            for donor in self.donor_surplus(row["material_id"], order.factory_id):
+                if need <= EPS:
+                    break
+                qty = min(need, donor["surplus"])
+                price = unit_price(self.session, self.materials[row["material_id"]])
+                cost = TRANSFER_FIXED_COST + qty * price * TRANSFER_COST_RATE
+                actions.append({
+                    "action_type": "transfer", "material_id": row["material_id"],
+                    "from_factory_id": donor["factory"].id,
+                    "to_factory_id": order.factory_id, "qty": qty,
+                    "cover_qty": qty,
+                    "unit_cost": price * TRANSFER_COST_RATE,
+                    "total_cost": cost,
+                    "detail": {"donor_usable": donor["usable"],
+                               "donor_own_need": donor["own_need"],
+                               "donor_surplus": donor["surplus"],
+                               "fixed_cost": TRANSFER_FIXED_COST}})
+                need -= qty
+        return actions
+
+    def _expedite_actions(self, order, shortages) -> list[dict]:
+        actions = []
+        for row in shortages:
+            late_pos = [po for po in self.session.scalars(select(PurchaseOrder).where(
+                PurchaseOrder.factory_id == order.factory_id,
+                PurchaseOrder.material_id == row["material_id"],
+                PurchaseOrder.status == "open")) if po.eta > order.due_date]
+            need = row["net_shortage"]
+            for po in sorted(late_pos, key=lambda p: p.eta):
+                if need <= EPS:
+                    break
+                qty = min(need, po.qty)
+                cost = EXPEDITE_FIXED_COST + qty * po.unit_price * EXPEDITE_PREMIUM_RATE
+                actions.append({
+                    "action_type": "expedite", "material_id": row["material_id"],
+                    "purchase_order_id": po.id, "qty": qty, "cover_qty": qty,
+                    "unit_cost": po.unit_price * EXPEDITE_PREMIUM_RATE,
+                    "total_cost": cost,
+                    "detail": {"po_code": po.code, "eta_before": po.eta.isoformat(),
+                               "eta_after": order.due_date.isoformat(),
+                               "supplier_reliability": po.supplier.reliability,
+                               "fixed_cost": EXPEDITE_FIXED_COST}})
+                need -= qty
+        return actions
+
+    def _split_action(self, order, baseline) -> dict | None:
+        remainder = order.qty - baseline["producible_qty"]
+        if remainder <= EPS:
+            return None
+        # Remainder waits for the latest late PO among leaf shortages.
+        late_etas = []
+        for row in baseline["materials"]:
+            if row["is_leaf"] and row["net_shortage"] > EPS:
+                for po in self.session.scalars(select(PurchaseOrder).where(
+                        PurchaseOrder.factory_id == order.factory_id,
+                        PurchaseOrder.material_id == row["material_id"],
+                        PurchaseOrder.status == "open")):
+                    if po.eta > order.due_date:
+                        late_etas.append(po.eta)
+        ready = max(late_etas) if late_etas else order.due_date + dt.timedelta(days=7)
+        delay_days = max(0, (ready - order.due_date).days)
+        cost = remainder * delay_days * SPLIT_DELAY_PENALTY_PER_VEHICLE_DAY
+        return {"action_type": "split", "material_id": order.product_id,
+                "qty": remainder, "cover_qty": 0.0,
+                "unit_cost": delay_days * SPLIT_DELAY_PENALTY_PER_VEHICLE_DAY,
+                "total_cost": cost,
+                "detail": {"deliver_now": baseline["producible_qty"],
+                           "deliver_later": remainder,
+                           "later_due_date": ready.isoformat(),
+                           "delay_days": delay_days}}
+
+    # ---------- assembly + scoring ----------
+    def _score(self, order, producible_after, total_cost, risk) -> float:
+        """Explicit rule: 70% fulfilment, 20% cost, 10% risk (see DECISIONS)."""
+        fulfilment = producible_after / order.qty if order.qty else 0.0
+        cost_cap = max(1.0, order.qty * 5000.0)
+        cost_term = 1.0 - min(total_cost / cost_cap, 1.0)
+        return round(70 * fulfilment + 20 * cost_term + 10 * (1 - risk), 2)
+
+    def _build(self, order, baseline, strategy, title, actions) -> dict | None:
+        if not actions:
+            return None
+        extra: dict[int, float] = {}
+        for a in actions:
+            if a["cover_qty"] > EPS:
+                extra[a["material_id"]] = extra.get(a["material_id"], 0.0) + a["cover_qty"]
+        simulated = self.analyzer.analyze_order(order, extra_available=extra)
+        total_cost = sum(a["total_cost"] for a in actions)
+        risks = []
+        for a in actions:
+            if a["action_type"] == "expedite":
+                risks.append(1.0 - a["detail"].get("supplier_reliability", 0.8))
+            else:
+                risks.append(RISK[a["action_type"]])
+        risk = max(risks) if risks else 0.0
+        lead = max([LEAD_DAYS.get(a["action_type"], a["detail"].get("delay_days", 0))
+                    for a in actions] or [0])
+        remaining = {m["code"]: m["net_shortage"] for m in simulated["materials"]
+                     if m["is_leaf"] and m["net_shortage"] > EPS}
+        return {
+            "strategy": strategy, "title": title, "actions": actions,
+            "planned_qty": order.qty,
+            "producible_before": baseline["producible_qty"],
+            "producible_after": simulated["producible_qty"],
+            "total_cost": round(total_cost, 2), "risk_score": round(risk, 3),
+            "lead_time_impact_days": int(lead),
+            "score": self._score(order, simulated["producible_qty"], total_cost, risk),
+            "remaining_leaf_shortages": remaining,
+            "fully_covers": simulated["producible_qty"] >= order.qty - EPS,
+        }
+
+    def generate(self, order: ProductionOrder) -> list[dict]:
+        """Candidate plans ranked by the explicit scoring rule. Read-only."""
+        baseline = self.analyzer.analyze_order(order)
+        shortages = [m for m in baseline["materials"]
+                     if m["is_leaf"] and m["net_shortage"] > EPS]
+        if not shortages:
+            return []
+        plans = []
+        sub_actions = self._substitute_actions(order, shortages)
+        plans.append(self._build(order, baseline, "substitute",
+                                 "合法替代料切换", sub_actions))
+        full_remaining = {m["material_id"]: m["net_shortage"] for m in shortages}
+        transfer_actions = self._transfer_actions(order, shortages, full_remaining)
+        plans.append(self._build(order, baseline, "transfer",
+                                 "跨工厂库存调拨", transfer_actions))
+        plans.append(self._build(order, baseline, "expedite",
+                                 "采购加急", self._expedite_actions(order, shortages)))
+        split = self._split_action(order, baseline)
+        plans.append(self._build(order, baseline, "split",
+                                 "拆分订单交付", [split] if split else []))
+        # Combined: substitute first, then transfer whatever is still short.
+        covered: dict[int, float] = {}
+        for a in sub_actions:
+            covered[a["material_id"]] = covered.get(a["material_id"], 0.0) + a["cover_qty"]
+        remaining = {mid: max(0.0, need - covered.get(mid, 0.0))
+                     for mid, need in full_remaining.items()}
+        combined = sub_actions + self._transfer_actions(order, shortages, remaining)
+        if len(combined) > len(sub_actions) and sub_actions:
+            plans.append(self._build(order, baseline, "combined",
+                                     "替代料 + 跨厂调拨组合", combined))
+        ranked = [p for p in plans if p is not None]
+        ranked.sort(key=lambda p: (-p["score"], p["total_cost"]))
+        for i, plan in enumerate(ranked, 1):
+            plan["rank"] = i
+            plan["recommended"] = i == 1
+        return ranked
+
+    def persist(self, order: ProductionOrder, candidates: list[dict],
+                created_by: str = "planner") -> list[Plan]:
+        """Persist candidates as DRAFT plans (no inventory is touched)."""
+        stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d%H%M%S%f")
+        plans = []
+        for i, cand in enumerate(candidates, 1):
+            plan = Plan(
+                code=f"PLN-{order.code}-{stamp}-{i}", order_id=order.id,
+                strategy=cand["strategy"], title=cand["title"], status="DRAFT",
+                planned_qty=cand["planned_qty"],
+                producible_before=cand["producible_before"],
+                producible_after=cand["producible_after"],
+                total_cost=cand["total_cost"], risk_score=cand["risk_score"],
+                lead_time_impact_days=cand["lead_time_impact_days"],
+                score=cand["score"], created_by=created_by,
+                detail=json.dumps({
+                    "remaining_leaf_shortages": cand["remaining_leaf_shortages"],
+                    "fully_covers": cand["fully_covers"], "rank": cand["rank"],
+                }, ensure_ascii=False))
+            self.session.add(plan)
+            self.session.flush()
+            for seq, a in enumerate(cand["actions"], 1):
+                self.session.add(PlanAction(
+                    plan_id=plan.id, seq=seq, action_type=a["action_type"],
+                    material_id=a["material_id"],
+                    substitute_id=a.get("substitute_id"),
+                    from_factory_id=a.get("from_factory_id"),
+                    to_factory_id=a.get("to_factory_id"),
+                    purchase_order_id=a.get("purchase_order_id"),
+                    qty=a["qty"], cover_qty=a["cover_qty"],
+                    unit_cost=a["unit_cost"], total_cost=a["total_cost"],
+                    detail=json.dumps(a["detail"], ensure_ascii=False)))
+            plans.append(plan)
+        self.session.commit()
+        return plans
+
+
+def plan_to_dict(session: Session, plan: Plan) -> dict:
+    materials = {m.id: m.code for m in session.scalars(select(Material))}
+    factories = {f.id: f.code for f in session.scalars(select(Factory))}
+    actions = []
+    for a in session.scalars(select(PlanAction).where(
+            PlanAction.plan_id == plan.id).order_by(PlanAction.seq)):
+        actions.append({
+            "seq": a.seq, "action_type": a.action_type,
+            "material": materials.get(a.material_id),
+            "substitute": materials.get(a.substitute_id) if a.substitute_id else None,
+            "from_factory": factories.get(a.from_factory_id) if a.from_factory_id else None,
+            "to_factory": factories.get(a.to_factory_id) if a.to_factory_id else None,
+            "purchase_order_id": a.purchase_order_id,
+            "qty": a.qty, "cover_qty": a.cover_qty,
+            "unit_cost": a.unit_cost, "total_cost": a.total_cost,
+            "detail": json.loads(a.detail or "{}")})
+    return {
+        "id": plan.id, "code": plan.code, "strategy": plan.strategy,
+        "title": plan.title, "status": plan.status, "version": plan.version,
+        "order_id": plan.order_id, "planned_qty": plan.planned_qty,
+        "producible_before": plan.producible_before,
+        "producible_after": plan.producible_after,
+        "total_cost": plan.total_cost, "risk_score": plan.risk_score,
+        "lead_time_impact_days": plan.lead_time_impact_days,
+        "score": plan.score, "created_by": plan.created_by,
+        "approved_by": plan.approved_by,
+        "detail": json.loads(plan.detail or "{}"), "actions": actions}
