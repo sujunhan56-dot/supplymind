@@ -124,3 +124,42 @@ MockProvider 脚本化返回，覆盖：
 提问（clarification-v1），Schema/护栏失败回退模板；注入文本仍为
 不可信数据。工具建议采纳/拒绝与真实探查顺序改变有轨迹落库测试。
 237 passed，覆盖率 93%；真实模型未调用，3C/3D 未实施。
+
+## 12. 3B 会话审查登记到 3D（SM-021）
+3B 推送验收时对澄清会话边界做了审查（只报告、未改代码）。轮数
+控制（服务端持久化 answers_received/max_rounds=2、终态拒绝继续、
+客户端无法重置）、历史不存原文、注入回答不扩权均通过。以下三项
+登记为 3D 硬化 backlog（TASK_BOARD SM-021），不阻塞 3C，本阶段
+不扩大修改范围：
+1. 重复提交缺少幂等保护：同一回答重复提交各消耗一轮，双击/重试
+   可能把 2 轮用满转人工表单。3D 加幂等键（会话内唯一）或回答
+   哈希去重，重放返回首次结果且不消耗轮数。
+2. 并发回答缺少乐观锁：answer_clarification 为读-改-写，无版本
+   条件更新，并发可能 lost update、绕过轮数上限或丢失槽位合并；
+   SQLite 写锁不防读-改-写竞态。3D 加 version 条件更新或
+   answers_received 原子递增，冲突 409/有限重试，并发测试验收。
+3. 会话 code 作为凭证缺少鉴权与限流：code 为 CLR-+12 位 hex
+   （48 bit），无归属校验、接口无限流，存在枚举面；影响限于
+   结构化槽位与历史哈希。3D 加长随机码、绑定用户/actor、对
+   start/answer/get 限流，必要时加会话过期。
+
+
+## 13. 3C 实施记录（SM-020）
+Pareto 解释生成已实现：`app/llm/explanation.py` +
+`explanation_messages`（pareto-explanation-v1）+ guard 候选规范化/
+生成校验/服务端渲染。LLM 只输出无数字模板与
+`MetricReference{candidate_key, field}`；每段必须有指标引用，多候选
+时必须引用服务端推荐候选与至少一套备选。阿拉伯/中文数字字面量、
+幻觉候选、未知字段、实体编码、越权或无依据表述、占位符不一致
+均整段作废；Schema/护栏失败允许一次修复重试，Provider 错误或无
+Key 回退确定性比较模板。渲染结果返回引用清单、假设版本、Provider/
+模型/Prompt 版本、输入输出哈希、usage/latency 与注入信号；不可信
+上下文只作 JSON 数据字段。
+
+集成：`run_decision(use_llm_explanation=True)` 在候选比较后以只读
+`llm_pareto_explanation` 轨迹步记录生成/回退，结论携带解释；HTTP
+`use_llm_explanation` 与 `use_llm_suggestions` 独立开关，仅请求解释
+不触发工具建议。`POST /decision-runs/{run_code}/pareto-explanation`
+只从已落库 AgentRun 读取候选，客户端不能提交指标；optimizer_mode
+非 pareto 时返回 422，优化器回退候选不冒充 Pareto。259 passed，
+覆盖率 92%；全部 Mock/Null，真实模型未调用。3D 未实施。

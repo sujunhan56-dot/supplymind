@@ -16,9 +16,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import exception_cases as exc_svc
+from ..llm.explanation import explain_pareto_candidates
 from ..llm.guard import evaluate_tool_suggestion
-from ..llm.prompts import SUGGESTION_PROMPT_VERSION, suggestion_messages
-from ..llm.provider import LLMError
+from ..llm.prompts import (EXPLANATION_PROMPT_VERSION,
+                           SUGGESTION_PROMPT_VERSION, suggestion_messages)
+from ..llm.provider import LLMError, provider_from_env
 from ..llm.schemas import ToolSuggestion
 from ..models import AgentRun
 from .context import build_context, canonical_hash
@@ -38,7 +40,9 @@ def run_decision(session: Session, exception_code: str, *, actor: str,
                  budget_cap: float | None = None,
                  lead_cap: float | None = None,
                  risk_cap: float | None = None,
-                 llm_provider=None) -> dict:
+                 llm_provider=None,
+                 use_llm_suggestions: bool | None = None,
+                 use_llm_explanation: bool = False) -> dict:
     if optimization_mode not in ("legacy", "pareto"):
         raise ValueError(f"未知 optimization_mode: {optimization_mode}")
     if idempotency_key:
@@ -61,10 +65,19 @@ def run_decision(session: Session, exception_code: str, *, actor: str,
                          "llm": ({"provider": llm_provider.name,
                                   "model": llm_provider.model,
                                   "suggestion_prompt_version":
-                                      SUGGESTION_PROMPT_VERSION}
+                                      SUGGESTION_PROMPT_VERSION,
+                                  "explanation_prompt_version":
+                                      EXPLANATION_PROMPT_VERSION,
+                                  "use_llm_suggestions":
+                                      use_llm_suggestions,
+                                  "use_llm_explanation":
+                                      use_llm_explanation}
                                  if llm_provider is not None
-                                 and getattr(llm_provider, "available", False)
-                                 else None)},
+                                 else ({"provider": "null", "model": "",
+                                        "explanation_prompt_version":
+                                            EXPLANATION_PROMPT_VERSION,
+                                        "use_llm_explanation": True}
+                                       if use_llm_explanation else None))},
         idempotency_key=idempotency_key)
     runtime = ToolRuntime(
         session, playbook["tools"] if playbook else ["get_exception_context"],
@@ -78,7 +91,9 @@ def run_decision(session: Session, exception_code: str, *, actor: str,
             session, case, context, playbook, runtime, persist_drafts,
             optimization_mode=optimization_mode, preference=preference,
             budget_cap=budget_cap, lead_cap=lead_cap, risk_cap=risk_cap,
-            llm_provider=llm_provider)
+            llm_provider=llm_provider,
+            use_llm_suggestions=use_llm_suggestions,
+            use_llm_explanation=use_llm_explanation)
     except ToolError as err:
         status = ("NEEDS_CLARIFICATION" if err.code == "NEEDS_CLARIFICATION"
                   else "FAILED")
@@ -152,10 +167,50 @@ def _llm_probe_suggestion(case, context, rt: ToolRuntime, provider,
     return first, record
 
 
+def _pareto_explanation(case, rt: ToolRuntime, provider, candidates,
+                        optimizer_mode: str):
+    """Generate/record a read-only explanation, or explain why not.
+
+    Only genuine Pareto candidates are labelled as such. Optimiser
+    fallback candidates are never rebranded for explanation.
+    """
+    payload = {"candidate_keys": [f"rank:{c.get('rank')}"
+                                  for c in candidates],
+               "candidate_count": len(candidates),
+               "optimizer_mode": optimizer_mode,
+               "description_hash": canonical_hash(
+                   {"description": case.description or ""})}
+    input_hash = canonical_hash({"tool": "llm_pareto_explanation",
+                                 "version": "1", "input": payload})
+    spec = SimpleNamespace(name="llm_pareto_explanation", version="1",
+                           permission="read")
+    started = time.monotonic()
+    if optimizer_mode != "pareto" or not candidates:
+        reason = ("优化器未生成 Pareto 候选，不将回退候选冒充 Pareto 解释"
+                  if candidates else "没有 Pareto 候选可解释")
+        output = {"status": "unavailable", "llm_used": False,
+                  "source": None, "fallback_reason": reason,
+                  "optimizer_mode": optimizer_mode}
+        rt.record(spec, payload, input_hash, output, "rejected", reason,
+                  (time.monotonic() - started) * 1000, "")
+        return None, reason
+    explanation = explain_pareto_candidates(
+        candidates, provider=provider or provider_from_env(),
+        untrusted_context=case.description or "")
+    status = "success" if explanation["llm_used"] else "fallback"
+    reason = (explanation["fallback_reason"]
+              or "LLM 模板与结构化指标引用校验通过，数字由服务端渲染")
+    rt.record(spec, payload, input_hash, explanation, status, reason,
+              (time.monotonic() - started) * 1000, "")
+    return explanation, explanation["fallback_reason"]
+
+
 def _execute(session, case, context, playbook, rt: ToolRuntime,
              persist_drafts: bool, optimization_mode: str = "legacy",
              preference: str = "balanced", budget_cap=None, lead_cap=None,
-             risk_cap=None, llm_provider=None):
+             risk_cap=None, llm_provider=None,
+             use_llm_suggestions: bool | None = None,
+             use_llm_explanation: bool = False):
     rt.call("get_exception_context", {"exception_code": case.code},
             f"异常类型={case.type}，来源={case.source}，进入对应 Playbook")
     if playbook is None:
@@ -208,7 +263,11 @@ def _execute(session, case, context, playbook, rt: ToolRuntime,
                  for r in impact["leaf_shortages"]}
     llm_suggestions = []
     first_probe = "probe_substitutes"
-    if llm_provider is not None and getattr(llm_provider, "available", False):
+    # Backward compatibility: direct 3A callers passing a provider
+    # implicitly request suggestions. The HTTP layer passes an
+    # explicit False when only explanation was requested.
+    if use_llm_suggestions is not False and llm_provider is not None \
+            and getattr(llm_provider, "available", False):
         first_probe, suggestion_record = _llm_probe_suggestion(
             case, context, rt, llm_provider, order_code, shortages)
         llm_suggestions.append(suggestion_record)
@@ -268,6 +327,11 @@ def _execute(session, case, context, playbook, rt: ToolRuntime,
     candidates = gen["candidates"]
     rt.call("compare_plans", {"order_code": order_code},
             "比较候选并给出推荐依据")
+    pareto_explanation = None
+    pareto_explanation_reason = None
+    if use_llm_explanation:
+        pareto_explanation, pareto_explanation_reason = _pareto_explanation(
+            case, rt, llm_provider, candidates, gen.get("mode", "legacy"))
     best = candidates[0] if candidates else None
     plan_codes = []
     if persist_drafts and candidates:
@@ -287,6 +351,8 @@ def _execute(session, case, context, playbook, rt: ToolRuntime,
             "unavailable_strategies": ctx.unavailable,
             "optimization_mode": optimization_mode,
             "llm_suggestions": llm_suggestions,
+            "pareto_explanation": pareto_explanation,
+            "pareto_explanation_reason": pareto_explanation_reason,
             "optimizer_mode": gen.get("mode", "legacy"),
             "fallback_reason": gen.get("fallback_reason"),
             "capability": ("动态编排+多目标优化 Pareto 候选（MRP 验证）"
@@ -305,6 +371,8 @@ def _execute(session, case, context, playbook, rt: ToolRuntime,
         "unavailable_strategies": ctx.unavailable,
         "optimization_mode": optimization_mode,
         "llm_suggestions": llm_suggestions,
+        "pareto_explanation": pareto_explanation,
+        "pareto_explanation_reason": pareto_explanation_reason,
         "optimizer_mode": gen.get("mode", "legacy"),
         "fallback_reason": gen.get("fallback_reason"),
         "capability": ("动态编排+多目标优化 Pareto 候选（MRP 验证）"

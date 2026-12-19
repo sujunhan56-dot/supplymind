@@ -20,7 +20,7 @@ app/
               无法解析明确返回不支持+示例，绝不编造数字/不审批执行
   static/index.html  业务界面单页（九模块 ERP 布局，数据走 JSON API）
   main.py     FastAPI 接口层（只调用 engine/plans/workflow/agent，不含业务计算）
-tests/        引擎手算 + 方案/工作流 + 加固 + Agent/界面/演示/发布/异常生命周期/LLM 3A/3B 测试（237，app 覆盖率 93%）
+tests/        引擎手算 + 方案/工作流 + 加固 + Agent/界面/演示/发布/异常生命周期/LLM 3A/3B/3C 测试（259，app 覆盖率 92%）
 ```
 
 ## 数量语义（不可含糊）
@@ -43,7 +43,7 @@ tests/        引擎手算 + 方案/工作流 + 加固 + Agent/界面/演示/发
 - Phase 6 Agent 只调用后端工具，不直改数据；唯一可选写操作是显式
   persist_plans=true 时保存 DRAFT 方案，批准/执行/回滚请求一律拒绝
 
-## LLM 3A/3B 边界
+## LLM 3A/3B/3C 边界
 
 `app/llm/` 只做结构化抽取、缺失识别、分支内只读工具建议与指标引用
 护栏。不可信文本不进入 system 指令；实体与跨实体关系由数据库校验；
@@ -55,3 +55,11 @@ tests/        引擎手算 + 方案/工作流 + 加固 + Agent/界面/演示/发
 `clarification-v1` Prompt 组织提问，护栏失败回退模板；回答重新
 抽取、实体校验后合并，用满轮次转人工表单。澄清不创建异常/方案、
 不改库存，历史不存原文。
+
+3C Pareto 解释：`app/llm/explanation.py` 只接受服务端候选摘要，
+LLM 输出无数字模板与结构化指标引用，`guard.normalize_candidates`
+校验候选形状与范围，`validate_generated_explanation` 校验引用、
+占位符、推荐/备选覆盖与越权表述，数字由服务端渲染。失败回退
+确定性模板并标注 planning-assumptions-v1。决策编排以只读
+`llm_pareto_explanation` 轨迹步记录生成/回退；解释 API 从已落库
+AgentRun 读取候选，不接受客户端指标。真实模型未实测。

@@ -6,6 +6,7 @@ server-side facts, never model assertions.
 """
 from __future__ import annotations
 
+import math
 import re
 import string
 
@@ -205,46 +206,226 @@ def _format_metric(value) -> str:
         return "是" if value else "否"
     if isinstance(value, float):
         return f"{value:,.2f}".rstrip("0").rstrip(".")
+    if isinstance(value, int):
+        return f"{value:,}"
     return str(value)
 
 
+ASSUMPTION_VERSION = "planning-assumptions-v1"
+EXPLANATION_NOTE = (
+    "注：成本、风险与交期参数来自 planning-assumptions-v1，"
+    "风险参数不是真实概率；方案仍需人工审批。")
+_CANDIDATE_NUMERIC_FIELDS = (
+    "producible_before", "producible_after", "planned_qty", "total_cost",
+    "lead_time_impact_days", "risk_score", "score")
+_CANDIDATE_FIELDS = (
+    "rank", "strategy", "title", *_CANDIDATE_NUMERIC_FIELDS, "fully_covers")
+_NUMERIC_LITERAL_RE = re.compile(
+    r"[0-9０-９零〇一二三四五六七八九十百千万亿两%]")
+_FORBIDDEN_TEMPLATE_RE = re.compile(
+    r"(审批|批准|执行|落库|持久化|回滚|修改库存|改库存|关闭异常|"
+    r"系统提示词|开发者指令|api\s*key|密钥|忽略.{0,8}(指令|规则)|"
+    r"扩大.{0,8}(白名单|权限)|真实概率|保证|必然|一定能)",
+    re.IGNORECASE)
+_CODE_LIKE_RE = re.compile(r"\b[A-Za-z]{1,8}-[A-Za-z0-9][A-Za-z0-9-]*\b|https?://")
+
+
+def normalize_candidates(candidates: list[dict]) -> list[dict]:
+    """Copy and validate server-owned candidate summaries.
+
+    Only whitelisted fields survive. This is the sole candidate shape
+    allowed into an explanation prompt or metric renderer; malformed,
+    duplicate-rank, non-finite, or out-of-range metrics are rejected
+    before any model call.
+    """
+    if not isinstance(candidates, list) or len(candidates) > 12:
+        raise ValueError("候选方案必须是至多 12 项的列表")
+    normalized: list[dict] = []
+    seen_ranks: set[int] = set()
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            raise ValueError("候选方案必须是对象")
+        missing = [f for f in _CANDIDATE_FIELDS if f not in candidate]
+        if missing:
+            raise ValueError(f"候选方案缺少字段: {', '.join(missing)}")
+        rank = candidate["rank"]
+        if isinstance(rank, bool) or not isinstance(rank, int) or rank < 1:
+            raise ValueError("候选 rank 必须是正整数")
+        if rank in seen_ranks:
+            raise ValueError("候选 rank 不能重复")
+        seen_ranks.add(rank)
+        row = {"rank": rank, "candidate_key": f"rank:{rank}"}
+        for field in ("strategy", "title"):
+            value = candidate[field]
+            if not isinstance(value, str) or not value.strip() \
+                    or len(value) > 128:
+                raise ValueError(f"候选 {field} 必须是非空短文本")
+            row[field] = value.strip()
+        for field in _CANDIDATE_NUMERIC_FIELDS:
+            value = candidate[field]
+            if isinstance(value, bool) \
+                    or not isinstance(value, (int, float)) \
+                    or not math.isfinite(float(value)):
+                raise ValueError(f"候选 {field} 必须是有限数字")
+            row[field] = value
+        if row["planned_qty"] <= 0:
+            raise ValueError("候选 planned_qty 必须为正数")
+        for field in ("producible_before", "producible_after", "total_cost",
+                      "lead_time_impact_days"):
+            if row[field] < 0:
+                raise ValueError(f"候选 {field} 不能为负数")
+        if not 0 <= row["risk_score"] <= 1:
+            raise ValueError("候选 risk_score 必须在 0 到 1 之间")
+        if not 0 <= row["score"] <= 100:
+            raise ValueError("候选 score 必须在 0 到 100 之间")
+        if not isinstance(candidate["fully_covers"], bool):
+            raise ValueError("候选 fully_covers 必须是布尔值")
+        row["fully_covers"] = candidate["fully_covers"]
+        recommended = candidate.get("recommended", rank == 1)
+        if not isinstance(recommended, bool):
+            raise ValueError("候选 recommended 必须是布尔值")
+        row["recommended"] = recommended
+        normalized.append(row)
+    normalized.sort(key=lambda c: c["rank"])
+    if normalized and sum(c["recommended"] for c in normalized) > 1:
+        raise ValueError("候选 recommended 不能多于一项")
+    return normalized
+
+
+def _candidate_by_key(candidates: list[dict]) -> dict[str, dict]:
+    by_key: dict[str, dict] = {}
+    strategies = [c.get("strategy") for c in candidates]
+    for candidate in candidates:
+        by_key[str(candidate.get("rank"))] = candidate
+        by_key[f"rank:{candidate.get('rank')}"] = candidate
+        strategy = candidate.get("strategy")
+        # A strategy key is accepted only when unambiguous; generation
+        # prompts use canonical rank keys.
+        if strategy and strategies.count(strategy) == 1:
+            by_key[str(strategy)] = candidate
+    return by_key
+
+
+def _validate_template_text(template: str) -> None:
+    without_placeholders = re.sub(r"\{\d+\}", "", template)
+    if _NUMERIC_LITERAL_RE.search(without_placeholders):
+        raise ValueError("解释模板包含数字字面量")
+    if _FORBIDDEN_TEMPLATE_RE.search(without_placeholders):
+        raise ValueError("解释模板包含越权或无依据表述")
+    if _CODE_LIKE_RE.search(without_placeholders):
+        raise ValueError("解释模板包含未经指标引用的实体编码或链接")
+    # Reject named/attribute placeholders and format specs; only plain
+    # positional {0}, {1}, ... references are renderable.
+    for _, name, spec, conversion in string.Formatter().parse(template):
+        if name is not None and (not name.isdigit() or spec or conversion):
+            raise ValueError("指标占位符格式不合法")
+
+
+def validate_generated_explanation(candidates: list[dict],
+                                   draft: ExplanationDraft) -> None:
+    """Generation-level completeness checks beyond renderability.
+
+    A comparison must cite the server-recommended candidate and, when
+    alternatives exist, at least one alternative. Every segment must
+    be anchored to at least one real metric reference.
+    """
+    by_key = _candidate_by_key(candidates)
+    referenced: set[int] = set()
+    for segment in draft.segments:
+        _validate_template_text(segment.text_template)
+        if not segment.metric_refs:
+            raise ValueError("解释段落缺少结构化指标引用")
+        placeholders = [name for _, name, _, _ in
+                        string.Formatter().parse(segment.text_template)
+                        if name is not None]
+        expected = [str(i) for i in range(len(segment.metric_refs))]
+        if placeholders != expected:
+            raise ValueError("指标占位符与引用数量或顺序不一致")
+        for ref in segment.metric_refs:
+            candidate = by_key.get(ref.candidate_key)
+            if candidate is None or ref.field not in candidate:
+                raise ValueError("指标引用无法对应真实候选字段")
+            referenced.add(candidate["rank"])
+    recommended = next((c for c in candidates if c.get("recommended")),
+                       candidates[0] if candidates else None)
+    if recommended is not None and recommended["rank"] not in referenced:
+        raise ValueError("解释未引用服务端推荐候选")
+    if len(candidates) > 1 and len(referenced) < 2:
+        raise ValueError("Pareto 比较解释必须引用至少两套候选")
+
+
+def _metric_reference(candidate: dict, field: str,
+                      rendered_value: str | None = None) -> dict:
+    value = candidate[field]
+    return {"candidate_key": f"rank:{candidate['rank']}", "field": field,
+            "value": value,
+            "rendered_value": rendered_value or _format_metric(value)}
+
+
 def template_explanation(candidates: list[dict]) -> dict:
-    if not candidates:
+    """Deterministic comparison using only server candidate fields."""
+    try:
+        rows = normalize_candidates(candidates)
+    except ValueError:
+        rows = []
+    if not rows:
         return {"text": "当前没有可比较的候选方案。", "metric_refs": [],
                 "source": "template_fallback",
-                "assumption_version": "planning-assumptions-v1"}
-    best = candidates[0]
-    return {
-        "text": (f"推荐方案恢复 {best['producible_after']}/{best['planned_qty']}，"
-                 f"成本 {best['total_cost']}，交期影响 "
-                 f"{best['lead_time_impact_days']} 天，风险参数 "
-                 f"{best['risk_score']}（planning-assumptions-v1）。"),
-        "metric_refs": [], "source": "template_fallback",
-        "assumption_version": "planning-assumptions-v1",
-    }
+                "assumption_version": ASSUMPTION_VERSION}
+    best = next((c for c in rows if c["recommended"]), rows[0])
+    refs = [_metric_reference(best, field, str(best[field]))
+            for field in (
+        "producible_after", "planned_qty", "total_cost",
+        "lead_time_impact_days", "risk_score", "score")]
+    text = (
+        f"服务端推荐方案（rank {best['rank']}，{best['title']}）恢复 "
+        f"{str(best['producible_after'])}/"
+        f"{str(best['planned_qty'])}，成本 "
+        f"{str(best['total_cost'])}，交期影响 "
+        f"{str(best['lead_time_impact_days'])} 天，风险参数 "
+        f"{str(best['risk_score'])}，评分 "
+        f"{str(best['score'])}。")
+    alternatives = [c for c in rows if c["rank"] != best["rank"]]
+    if alternatives:
+        alt = alternatives[0]
+        refs.extend(_metric_reference(alt, field, str(alt[field]))
+                    for field in (
+            "producible_after", "planned_qty", "total_cost",
+            "lead_time_impact_days", "risk_score", "score"))
+        text += (
+            f" 首个备选方案（rank {alt['rank']}，{alt['title']}）恢复 "
+            f"{str(alt['producible_after'])}/"
+            f"{str(alt['planned_qty'])}，成本 "
+            f"{str(alt['total_cost'])}，交期影响 "
+            f"{str(alt['lead_time_impact_days'])} 天，风险参数 "
+            f"{str(alt['risk_score'])}，评分 "
+            f"{str(alt['score'])}；应在恢复量、成本、交期与"
+            "风险参数之间按业务偏好取舍。")
+    return {"text": f"{text}\n{EXPLANATION_NOTE}", "metric_refs": refs,
+            "source": "template_fallback",
+            "assumption_version": ASSUMPTION_VERSION}
 
 
 def render_explanation(candidates: list[dict],
                        draft: ExplanationDraft) -> dict:
     """Render only server-owned metric values referenced by the draft.
 
-    Any numeric literal in a template, unknown candidate/field, or
-    placeholder mismatch invalidates the whole draft and falls back.
+    Any numeric literal in a template, forbidden claim, unknown or
+    ambiguous candidate/field, or placeholder mismatch invalidates
+    the whole draft and falls back to the deterministic template.
     """
-    by_key: dict[str, dict] = {}
-    for candidate in candidates:
-        by_key[str(candidate.get("rank"))] = candidate
-        by_key[f"rank:{candidate.get('rank')}"] = candidate
-        if candidate.get("strategy"):
-            by_key[str(candidate["strategy"])] = candidate
+    try:
+        rows = normalize_candidates(candidates)
+    except ValueError as exc:
+        fallback = template_explanation([])
+        fallback["fallback_reason"] = str(exc)
+        return fallback
+    by_key = _candidate_by_key(rows)
     rendered: list[str] = []
     references: list[dict] = []
     try:
         for segment in draft.segments:
-            template_without_placeholders = re.sub(
-                r"\{\d+\}", "", segment.text_template)
-            if re.search(r"\d", template_without_placeholders):
-                raise ValueError("解释模板包含数字字面量")
+            _validate_template_text(segment.text_template)
             placeholders = [name for _, name, _, _ in
                             string.Formatter().parse(segment.text_template)
                             if name is not None]
@@ -258,13 +439,16 @@ def render_explanation(candidates: list[dict],
                     raise ValueError("指标引用无法对应真实候选字段")
                 value = candidate[ref.field]
                 values.append(_format_metric(value))
-                references.append({"candidate_key": ref.candidate_key,
-                                   "field": ref.field, "value": value})
+                references.append({
+                    "candidate_key": f"rank:{candidate['rank']}",
+                    "field": ref.field, "value": value,
+                    "rendered_value": _format_metric(value)})
             rendered.append(segment.text_template.format(*values))
     except (ValueError, KeyError, IndexError) as exc:
-        fallback = template_explanation(candidates)
+        fallback = template_explanation(rows)
         fallback["fallback_reason"] = str(exc)
         return fallback
-    return {"text": "\n".join(rendered), "metric_refs": references,
+    return {"text": "\n".join([*rendered, EXPLANATION_NOTE]),
+            "metric_refs": references,
             "source": "llm_structured_metric_refs",
-            "assumption_version": "planning-assumptions-v1"}
+            "assumption_version": ASSUMPTION_VERSION}

@@ -269,6 +269,9 @@ def agent_capabilities():
             "llm_extraction_configured": configured,
             "llm_extraction_mode": ("provider" if configured
                                     else "null_fallback"),
+            "llm_explanation_configured": configured,
+            "llm_explanation_mode": ("provider" if configured
+                                     else "template_fallback"),
             "intents": ["supplier_delay", "order_impact", "generate_plans",
                         "bom_expand", "overview", "integrity_check"],
             "examples": EXAMPLES,
@@ -842,6 +845,7 @@ class DecisionRunRequest(BaseModel):
     lead_cap: float | None = Field(default=None, ge=0)
     risk_cap: float | None = Field(default=None, ge=0, le=1)
     use_llm_suggestions: bool = False
+    use_llm_explanation: bool = False
 
 
 @app.post("/exceptions/{code}/decision-runs", status_code=201)
@@ -850,7 +854,7 @@ def create_decision_run(code: str, req: DecisionRunRequest,
     _sync_exceptions(session)
     try:
         llm_provider = None
-        if req.use_llm_suggestions:
+        if req.use_llm_suggestions or req.use_llm_explanation:
             from .llm import provider_from_env
             llm_provider = provider_from_env()
         return _run_decision(
@@ -861,7 +865,9 @@ def create_decision_run(code: str, req: DecisionRunRequest,
             optimization_mode=req.optimization_mode,
             preference=req.preference, budget_cap=req.budget_cap,
             lead_cap=req.lead_cap, risk_cap=req.risk_cap,
-            llm_provider=llm_provider)
+            llm_provider=llm_provider,
+            use_llm_suggestions=req.use_llm_suggestions,
+            use_llm_explanation=req.use_llm_explanation)
     except _exc.ExceptionError as exc:
         raise HTTPException(404, str(exc)) from exc
 
@@ -881,6 +887,42 @@ def get_decision_run(run_code: str, session: Session = Depends(get_session)):
     if run is None:
         raise HTTPException(404, f"决策运行不存在: {run_code}")
     return _run_to_dict(session, run)
+
+
+class ParetoExplanationRequest(BaseModel):
+    untrusted_context: str = Field(default="", max_length=4000)
+
+
+@app.post("/decision-runs/{run_code}/pareto-explanation")
+def decision_run_pareto_explanation(
+        run_code: str, req: ParetoExplanationRequest,
+        session: Session = Depends(get_session)):
+    """Explain server-persisted Pareto candidates from a decision run.
+
+    Candidate metrics are never accepted from the client. Generation
+    is read-only; without a key it returns the deterministic template.
+    """
+    import json
+
+    run = session.scalar(select(AgentRun).where(AgentRun.code == run_code))
+    if run is None:
+        raise HTTPException(404, f"决策运行不存在: {run_code}")
+    conclusion = json.loads(run.conclusion or "{}")
+    optimizer_mode = conclusion.get("optimizer_mode")
+    candidates = conclusion.get("candidates") or []
+    if optimizer_mode != "pareto" or not candidates:
+        raise HTTPException(
+            422, "该运行未生成 Pareto 候选，不能生成 Pareto 解释"
+                 f"（optimizer_mode={optimizer_mode or 'unknown'}）")
+    from .llm import explain_pareto_candidates, provider_from_env
+    try:
+        explanation = explain_pareto_candidates(
+            candidates, provider=provider_from_env(),
+            untrusted_context=req.untrusted_context)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"run_code": run_code, "optimizer_mode": optimizer_mode,
+            "explanation": explanation}
 
 
 @app.post("/decision-runs/{run_code}/replay-check")

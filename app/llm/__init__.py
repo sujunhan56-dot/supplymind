@@ -1,10 +1,11 @@
-"""Stage-3 LLM boundary: understanding/extraction/clarification only.
+"""Stage-3 LLM boundary: understanding/extraction/clarification/explanation only.
 
 Deterministic engines remain authoritative for every quantity, cost,
 lead time, risk, feasibility and workflow transition.
 """
 from .clarification import (answer_clarification, get_clarification,
                             start_clarification)
+from .explanation import explain_pareto_candidates
 from .extraction import extract_exception
 from .provider import (LLMError, LLMResult, LLMUnavailable, MockProvider,
                        NullProvider, OpenAICompatibleProvider,
@@ -14,6 +15,7 @@ from .schemas import ExtractedSlots, ToolSuggestion
 __all__ = [
     "ExtractedSlots", "LLMError", "LLMResult", "LLMUnavailable",
     "MockProvider", "NullProvider", "OpenAICompatibleProvider",
-    "ToolSuggestion", "answer_clarification", "extract_exception",
+    "ToolSuggestion", "answer_clarification",
+    "explain_pareto_candidates", "extract_exception",
     "get_clarification", "provider_from_env", "start_clarification",
 ]

@@ -9,7 +9,7 @@
 BOM 环状依赖检测并阻止计算；数据问题明确报错，不伪造结果。
 无任何 LLM API Key 时核心业务可完整演示。
 
-## 当前状态（Phase 1-7 已完成，237 测试；5 天冲刺 2026-12-19 启动，目标 2026-12-24 交付）
+## 当前状态（Phase 1-7 已完成，259 测试；5 天冲刺 2026-12-19 启动，目标 2026-12-24 交付）
 
 - 数据模型：工厂/产线/物料/多级 BOM/库存/供应商/采购订单（在途）/
   生产订单/替代料关系/审计日志（SQLAlchemy + SQLite）
@@ -48,7 +48,7 @@ BOM 环状依赖检测并阻止计算；数据问题明确报错，不伪造结�
   `/production-orders` `/materials` `/purchase-orders` `/exceptions`
   及上报/详情/analyze/transition/close/plans/generate
   `/bom/{code}/tree`，页面 `/` 与 `/dashboard`
-- 测试：237 passed，app 覆盖率 93%（见 TEST_REPORT.md）
+- 测试：259 passed，app 覆盖率 92%（见 TEST_REPORT.md）
 - 端到端演示脚本 `scripts/demo.py`：内存库跑通影响分析→延期模拟→
   Agent→方案→审批→执行（幂等）→回滚恢复，不改演示库
 
@@ -119,7 +119,7 @@ docs/DEMO.md（5 分钟演示路径与发布前待验证清单）
   拒绝及原因写入 AgentRun 轨迹。LLM 不审批、执行、改库存或回滚。
 - Pareto 解释护栏原语：LLM 只给文本模板与结构化指标引用，数字由服务端
   从真实候选字段渲染；未知引用或数字字面量整段回退模板。完整解释生成
-  仍属 3C。设计见 docs/LLM_STAGE3_DESIGN.md。
+  见下方 3C。设计见 docs/LLM_STAGE3_DESIGN.md。
 
 ## 阶段三 3B 多轮澄清（SM-019）
 
@@ -133,3 +133,19 @@ docs/DEMO.md（5 分钟演示路径与发布前待验证清单）
   只存哈希与结构化结果，不存原文；澄清不创建异常/方案、不改库存。
 - 无 Key 时模板提问 + 确切编码/延期天数的确定性补充仍可完成澄清；
   真实模型未实测。工具建议采纳/拒绝与真实路径改变见 3A 轨迹测试。
+
+## 阶段三 3C Pareto 解释生成（SM-020）
+
+- `app/llm/explanation.py`：LLM 只输出无数字文本模板与
+  `MetricReference{candidate_key, field}`；服务端校验候选形状、引用
+  存在性、占位符、推荐候选与备选候选覆盖后，从真实候选字段渲染
+  数字。阿拉伯/中文数字字面量、幻觉候选、未知字段、越权表述或
+  Schema 错误经一次修复重试仍失败时，整段回退确定性比较模板。
+- 决策运行可显式 `use_llm_explanation=true`，解释与采纳/回退原因
+  写入只读 AgentRun 轨迹；也可调用
+  `POST /decision-runs/{run_code}/pareto-explanation`，候选只从已
+  落库决策运行读取，客户端不能提交自造指标。优化器回退候选不会
+  被冒充为 Pareto 候选。
+- 解释标注 planning-assumptions-v1，风险参数不是真实概率；无 Key
+  使用模板回退。全部测试为 Mock/Null，真实模型未实测。3D 限流、
+  成本、前端与澄清会话硬化未实施。
