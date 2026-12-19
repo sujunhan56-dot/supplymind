@@ -290,6 +290,54 @@ def llm_extract_exception(req: LLMExtractRequest,
                              known_context=req.known_context)
 
 
+class LLMClarificationStartRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    known_context: dict | None = None
+
+
+class LLMClarificationAnswerRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+
+
+@app.post("/llm/clarification/start")
+def llm_clarification_start(req: LLMClarificationStartRequest,
+                            session: Session = Depends(get_session)):
+    """Start bounded (max 2 answer rounds) slot clarification.
+
+    Read-only w.r.t. business records: never creates an exception,
+    plan, approval, or inventory change.
+    """
+    from .llm import start_clarification
+    try:
+        return start_clarification(session, req.text,
+                                   known_context=req.known_context)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/llm/clarification/{code}/answer")
+def llm_clarification_answer(code: str,
+                             req: LLMClarificationAnswerRequest,
+                             session: Session = Depends(get_session)):
+    from .llm import answer_clarification
+    try:
+        return answer_clarification(session, code, req.text)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/llm/clarification/{code}")
+def llm_clarification_get(code: str,
+                          session: Session = Depends(get_session)):
+    from .llm import get_clarification
+    try:
+        return get_clarification(session, code)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
 @app.post("/agent/ask")
 def agent_ask(req: AgentRequest, session: Session = Depends(get_session)):
     try:

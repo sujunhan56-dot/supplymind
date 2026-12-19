@@ -116,3 +116,11 @@ MockProvider 脚本化返回，覆盖：
 
 ## 10. 3A 实施范围与边界
 3A 实现 Provider 抽象、MockProvider、NullProvider、OpenAI 兼容 Provider（无 Key 不调用）、结构化异常抽取、Pydantic 与数据库实体校验、缺失信息识别、无 Key 完全兼容，并以探查顺序分支验证工具建议的真实作用。3B 的多轮澄清对话、3C 的完整 Pareto 解释生成、3D 的限流成本前端硬化不在本提交内。真实 API 冒烟与 Mock CI 分开；未提供 Key 时明确报告未做真实模型调用。
+
+
+## 11. 3B 实施记录（SM-019）
+多轮澄清已实现：`app/llm/clarification.py` + `clarification_sessions`
+表 + 三个接口。规则层计算缺失与终止（最多 2 轮回答），LLM 只组织
+提问（clarification-v1），Schema/护栏失败回退模板；注入文本仍为
+不可信数据。工具建议采纳/拒绝与真实探查顺序改变有轨迹落库测试。
+237 passed，覆盖率 93%；真实模型未调用，3C/3D 未实施。

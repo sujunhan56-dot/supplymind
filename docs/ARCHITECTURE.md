@@ -20,7 +20,7 @@ app/
               无法解析明确返回不支持+示例，绝不编造数字/不审批执行
   static/index.html  业务界面单页（九模块 ERP 布局，数据走 JSON API）
   main.py     FastAPI 接口层（只调用 engine/plans/workflow/agent，不含业务计算）
-tests/        引擎手算 + 方案/工作流 + 加固 + Agent/界面/演示/发布/异常生命周期/LLM 3A 测试（224，app 覆盖率 92%）
+tests/        引擎手算 + 方案/工作流 + 加固 + Agent/界面/演示/发布/异常生命周期/LLM 3A/3B 测试（237，app 覆盖率 93%）
 ```
 
 ## 数量语义（不可含糊）
@@ -43,9 +43,15 @@ tests/        引擎手算 + 方案/工作流 + 加固 + Agent/界面/演示/发
 - Phase 6 Agent 只调用后端工具，不直改数据；唯一可选写操作是显式
   persist_plans=true 时保存 DRAFT 方案，批准/执行/回滚请求一律拒绝
 
-## LLM 3A 边界
+## LLM 3A/3B 边界
 
 `app/llm/` 只做结构化抽取、缺失识别、分支内只读工具建议与指标引用
 护栏。不可信文本不进入 system 指令；实体与跨实体关系由数据库校验；
 建议采纳/拒绝写入轨迹。无 Key 使用 NullProvider 明确回退。LLM 不计算
 数量/成本/交期/风险，不审批、执行、改库存或回滚；真实模型未实测。
+
+3B 澄清：`clarification_sessions` 落库会话，规则层
+`guard.missing_slots` 决定缺失与终止（最多 2 轮回答），LLM 只经
+`clarification-v1` Prompt 组织提问，护栏失败回退模板；回答重新
+抽取、实体校验后合并，用满轮次转人工表单。澄清不创建异常/方案、
+不改库存，历史不存原文。

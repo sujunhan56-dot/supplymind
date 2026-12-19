@@ -34,6 +34,12 @@ class ExtractedSlots(_Strict):
     unknowns: list[str] = Field(default_factory=list, max_length=16)
 
 
+class ClarificationQuestion(_Strict):
+    """LLM may only phrase a question about rule-computed missing
+    slots; it cannot add slots, values, tools, or permissions."""
+    question: str = Field(min_length=1, max_length=512)
+
+
 class ToolSuggestion(_Strict):
     tool: str = Field(min_length=1, max_length=64)
     args: dict = Field(default_factory=dict)

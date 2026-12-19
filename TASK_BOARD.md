@@ -76,4 +76,8 @@
 - [x] SM-018 P1 阶段三 3A LLM 增强层：Provider/Mock/Null、结构化抽取、
   Pydantic 与实体校验、缺失识别、Prompt Injection 防护、工具建议改变
   探查路径且采纳/拒绝入轨迹、Pareto 结构化指标引用护栏。224 passed，
-  覆盖率 92%。无 Key 回退；真实模型未实测。依赖：SM-017。未推 GitHub。
+  覆盖率 92%。无 Key 回退；真实模型未实测。依赖：SM-017。已推 GitHub
+  （远程 a7af38b，CI #6 224 passed/0 skipped，OR-Tools CI 实跑）。
+- [x] SM-019 P1 阶段三 3B 多轮澄清：规则算槽位、LLM 组织提问、
+  最多 2 轮、模板回退、注入防护、会话落库、建议轨迹。237 passed，
+  覆盖率 93%。无 Key 可用；真实模型未实测。依赖：SM-018。未推 GitHub。

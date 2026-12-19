@@ -1,9 +1,9 @@
 # 测试报告
 
-最近运行：2026-12-19 SM-018 阶段三 3A 后，
+最近运行：2026-12-19 SM-019 阶段三 3B 后，
 `.venv/bin/python -m pytest -q --cov=app --cov-report=term` →
-**224 passed，app 覆盖率 92%**（2967 语句、236 未覆盖；llm/provider
-77% 最低，models/seed/db 100%）。在阶段二 205 项基础上新增 LLM 3A 19 项，
+**237 passed，app 覆盖率 93%**（3177 语句、237 未覆盖；llm/provider
+79% 最低，models/seed/db 100%）。在 3A 224 项基础上新增 LLM 3B 13 项，
 原有测试未删减或弱化。pytest-cov 已写入 requirements-dev.txt。
 
 重点覆盖：多级展开手算（报废率/单位 kg）、线性缩放、负数量拒绝、
@@ -55,3 +55,10 @@ SM-018 新增覆盖：Mock 结构化抽取、Null 无 Key 回退、缺失澄清�
 Injection 数据边界、已知上下文优先、有效工具建议改变真实探查顺序、
 越权建议拒绝且默认路径不变、指标引用渲染与非法引用回退、OpenAI 兼容
 Provider 的 Mock transport、抽取 API 无 Key 回退。真实模型未调用。
+
+SM-019 新增覆盖：完整槽位免澄清、LLM 提问与规则缺失判定分离、
+一轮回答补全、两轮用满转人工表单且第三轮拒绝、无 Key 模板提问与
+确定性编码/延期补充、坏提问/注入提问/Provider 错误回退模板、注入
+回答不扩权、幻觉实体保留澄清、已知上下文不可覆盖、澄清 API 往返
+与 404/422、工具建议采纳改变探查顺序与拒绝记录落 AgentToolCall。
+真实模型未调用。

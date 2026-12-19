@@ -333,3 +333,36 @@ class AgentToolCall(Base):
     duration_ms: Mapped[float] = mapped_column(Float, default=0.0)
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime, default=lambda: dt.datetime.now(dt.timezone.utc))
+
+
+class ClarificationSession(Base):
+    """Bounded multi-round slot clarification (stage 3B).
+
+    The rule layer owns required-slot computation and termination
+    (max 2 answer rounds); an LLM may only phrase the question.
+    Raw user text is never stored here -- history keeps hashes,
+    structured slots, missing items and question provenance only.
+    A clarification session never creates or mutates an
+    ExceptionCase, plan, approval, or inventory row.
+    """
+    __tablename__ = "clarification_sessions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(48), unique=True)
+    status: Mapped[str] = mapped_column(String(32), default="needs_clarification")
+    answers_received: Mapped[int] = mapped_column(Integer, default=0)
+    max_rounds: Mapped[int] = mapped_column(Integer, default=2)
+    slots_json: Mapped[str] = mapped_column(String(8192), default="{}")
+    missing_json: Mapped[str] = mapped_column(String(2048), default="[]")
+    invalid_json: Mapped[str] = mapped_column(String(4096), default="[]")
+    known_context_json: Mapped[str] = mapped_column(String(4096), default="{}")
+    history_json: Mapped[str] = mapped_column(String(16384), default="[]")
+    question: Mapped[str] = mapped_column(String(1024), default="")
+    question_source: Mapped[str] = mapped_column(String(32), default="template")
+    provider: Mapped[str] = mapped_column(String(64), default="null")
+    model: Mapped[str] = mapped_column(String(128), default="")
+    prompt_version: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime, default=lambda: dt.datetime.now(dt.timezone.utc))
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime, default=lambda: dt.datetime.now(dt.timezone.utc),
+        onupdate=lambda: dt.datetime.now(dt.timezone.utc))
