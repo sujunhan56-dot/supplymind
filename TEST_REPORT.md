@@ -1,8 +1,8 @@
 # 测试报告
 
-最近运行：2026-12-19 SM-014 前端产品化改造，
+最近运行：2026-12-19 SM-015 人工异常上报与生命周期，
 `.venv/bin/python -m pytest -q --cov=app --cov-report=term` →
-**159 passed，app 覆盖率 94%**（1389 语句、84 未覆盖；agent 88% 最低，
+**187 passed，app 覆盖率 93%**（1713 语句、100 未覆盖；agent 88% 最低，
 models/seed/db 100%）。组成：原 110 + Agent 33 + 界面/读模型 9 +
 演示/发布就绪 7。pytest-cov 已写入 requirements-dev.txt。
 

@@ -41,6 +41,19 @@
   执行→回滚→审计，BOM 树展开折叠。159 passed，覆盖率 94%。
   依赖：SM-012。未推 GitHub。
 
+- [x] SM-016 P1 决策 Agent 阶段一：动态任务编排（Playbook+状态机按工具
+  结果分支，五场景不同轨迹）、类型化工具注册表（权限/预算/去重）、
+  探查结果经 ProbeContext 传生成器（不可用资源不生成、替代全覆盖
+  跳过深探查）、AgentRun/ToolCall 真实轨迹落库、快照哈希与
+  replay-check（只校验不重跑）、AgentRun 与异常生命周期状态隔离、
+  异常详情决策分析面板。固定策略候选，无 LLM/OR-Tools/策略搜索。
+  187 passed，覆盖率 93%。依赖：SM-015。未推 GitHub。
+- [x] SM-015 P1 人工异常上报与生命周期：exception_cases/exception_events
+  两表，来源区分系统自动检测/人工上报，五状态生命周期与历史审计，
+  关闭权限与原因，重复提交幂等，人工异常关联订单进入影响/方案/审批/
+  执行闭环，执行验证自动解决、回滚重开，系统异常重算解决/重开。
+  173 passed，覆盖率 94%。依赖：SM-014。未推 GitHub。
+
 ## 待办（下一步一件）
 - [ ] SM-013 P3 Docker 实测、截图、README 发布版。依赖：SM-012。
   已完成部分：scripts/demo.py 端到端演示+测试、Dockerfile 非 root/

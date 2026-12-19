@@ -8,7 +8,7 @@ Python 引擎计算，规则 Agent 只做意图解析、不算库存/缺口；�
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q          # 期望：159 passed
+.venv/bin/python -m pytest -q          # 期望：187 passed
 .venv/bin/python scripts/demo.py       # 期望输出见下
 .venv/bin/uvicorn app.main:app         # Dashboard http://127.0.0.1:8000/
 ```
@@ -24,6 +24,13 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 5. 校验→提交→审批（审批人与创建人不同，职责分离）→执行 EXECUTED；
    同幂等键重放不重复应用。
 6. 回滚 ROLLED_BACK，库存与执行前快照精确一致，审计日志 5 条。
+
+人工异常演示：异常管理 → 上报异常（类型/物料/工厂/风险/预计影响
+日期/关联订单/情况说明）→ 提交后进入详情 → 开始分析看影响分析 →
+生成处置方案（异常转处置中）→ 校验/提交审批 → 切换供应链经理批准 →
+执行后异常自动已解决 → 回滚后自动重开为处置中 → 处理历史看全程记录。
+关闭演示：详情页填关闭原因后关闭（计划员关闭会被拒绝，须供应链经理）；
+系统自动检测异常不能直接关闭，处置验证后才可归档。
 
 界面点击路径：工作台待处理异常 → 处理 → 异常详情影响分析 → 生成处置
 方案 → 处置方案页校验并提交审批 → 顶栏切换当前用户为供应链经理 →

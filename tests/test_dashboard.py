@@ -71,7 +71,8 @@ def test_workbench_kpis_and_exceptions_from_real_data():
     assert by_id["EXC-WO-2027-001-M001"]["net_shortage"] == 46296
     assert by_id["EXC-WO-2027-001-M400"]["net_shortage"] == 5
     assert by_id["EXC-PO-1002-WO-2027-001"]["type"] == "采购到货延迟"
-    assert by_id["EXC-SUB-M002-M001"]["status"] == "待确认"
+    assert by_id["EXC-SUB-M002-M001"]["status"] == "待处理"
+    assert by_id["EXC-WO-2027-001-M001"]["source"] == "system"
     assert data["delivery_risks"][0]["producible_qty"] == 140
 
 

@@ -8,14 +8,14 @@
 :root{--nav:#16283a;--nav2:#1e364d;--ink:#1f2a36;--muted:#667586;--line:#d9e0e8;--bg:#eef1f4;--panel:#fff;--blue:#1769aa;--blue2:#0f4f82;--red:#b42318;--redbg:#fdf0ef;--amber:#9a5b00;--amberbg:#fff6e5;--green:#177245;--greenbg:#ebf6ef;--graybg:#eef1f4}
 *{box-sizing:border-box}body{margin:0;font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;background:var(--bg);color:var(--ink);font-size:14px}
 a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
-button,input,select{font:inherit}
+button,input,select,textarea{font:inherit}
 button{border:1px solid #b9c6d3;background:#fff;color:var(--ink);padding:5px 12px;border-radius:3px;cursor:pointer;white-space:nowrap}
 button:hover{border-color:var(--blue);color:var(--blue)}
 button.primary{background:var(--blue);border-color:var(--blue);color:#fff}
 button.primary:hover{background:var(--blue2);color:#fff}
 button.danger{color:var(--red);border-color:#e3aaa5}
 button:disabled{opacity:.45;cursor:not-allowed}
-input,select{border:1px solid #b9c6d3;border-radius:3px;padding:5px 8px;background:#fff;color:var(--ink)}
+input,select,textarea{border:1px solid #b9c6d3;border-radius:3px;padding:5px 8px;background:#fff;color:var(--ink)}textarea{width:100%;min-height:64px;resize:vertical}.formgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding:14px 16px}.formgrid label{display:grid;gap:5px;color:var(--muted)}.formgrid .wide{grid-column:1/-1}@media(max-width:760px){.formgrid{grid-template-columns:1fr}}
 .layout{display:flex;min-height:100vh}
 aside{width:208px;flex:0 0 208px;background:var(--nav);color:#dbe6f0;display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
 .brand{padding:18px 18px 14px;border-bottom:1px solid rgba(255,255,255,.14)}
@@ -116,7 +116,7 @@ const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&
 const num=n=>n===null||n===undefined?"-":Number(n).toLocaleString("zh-CN",{maximumFractionDigits:2});
 const money=n=>"¥"+num(n);
 const pct=n=>num(Number(n)*100)+"%";
-const state={route:"workbench",param:"",factory:"",workbench:null,orders:[],materials:[],purchases:[],plans:[],executions:[],audit:[],integrity:[],impactCache:{},bom:null,bomCollapsed:new Set(),materialQuery:"",materialKind:""};
+const state={route:"workbench",param:"",factory:"",workbench:null,orders:[],materials:[],purchases:[],plans:[],executions:[],audit:[],integrity:[],impactCache:{},bom:null,bomCollapsed:new Set(),materialQuery:"",materialKind:"",exceptionSource:"",exceptionStatus:"",showReport:false,reportKey:""};
 const NAV=[["workbench","工作台"],["orders","生产订单"],["materials","物料管理"],["bom","BOM 管理"],["purchases","采购管理"],["exceptions","异常管理"],["plans","处置方案"],["approvals","审批中心"],["audit","系统审计"]];
 const TITLES=Object.fromEntries(NAV);
 const KIND={finished:"成品",semi:"半成品",raw:"原材料"};
@@ -134,7 +134,9 @@ const factoryMatch=code=>!state.factory||!code||code===state.factory;
 const riskTag=level=>`<span class="tag ${level==="高"?"red":level==="中"?"amber":"green"}">${esc(level)}</span>`;
 const statusTag=(text,tone="gray")=>`<span class="tag ${tone}">${esc(text)}</span>`;
 function planTone(status){return {PENDING_APPROVAL:"amber",APPROVED:"blue",EXECUTED:"green",ROLLED_BACK:"gray",DRAFT:"gray",VALIDATED:"blue"}[status]||"gray";}
-function exceptionTone(status){return {"待处理":"red","待确认":"amber","处置中":"blue","待审批":"amber","待执行":"blue","已执行":"green"}[status]||"gray";}
+function exceptionTone(status){return {"待处理":"red","分析中":"amber","处置中":"blue","已解决":"green","已关闭":"gray"}[status]||"gray";}
+const ACTOR_NAME={planner:"王敏 · 计划员",manager:"李强 · 供应链经理",system:"系统"};
+const sourceTag=e=>statusTag(e.source_label,e.source==="manual"?"amber":"blue");
 function table(head,rows,empty="暂无数据"){return `<div class="tablewrap"><table><thead><tr>${head.map(h=>`<th class="${h[1]||""}">${h[0]}</th>`).join("")}</tr></thead><tbody>${rows.length?rows.join(""):`<tr><td colspan="${head.length}"><div class="empty">${empty}</div></td></tr>`}</tbody></table></div>`;}
 function panel(title,body,hint=""){return `<section class="panel"><div class="panel-head"><h2>${title}</h2>${hint?`<span class="hint">${hint}</span>`:""}</div>${body}</section>`;}
 function go(route,param=""){location.hash=param?route+"/"+encodeURIComponent(param):route;}
@@ -165,7 +167,7 @@ function filteredPurchases(){return state.purchases.filter(p=>factoryMatch(p.fac
 function exceptionRows(list){
   return list.map(e=>`<tr>
     <td><a href="#exceptions/${encodeURIComponent(e.id)}">${esc(e.id)}</a></td>
-    <td>${esc(e.type)}</td>
+    <td>${esc(e.type)}</td><td>${sourceTag(e)}</td>
     <td>${esc(e.material_code)} ${esc(e.material_name)}</td>
     <td>${e.order_code?`<a href="#orders/${esc(e.order_code)}">${esc(e.order_code)}</a>`:"-"}</td>
     <td>${esc(e.factory_name)}</td>
@@ -192,7 +194,7 @@ function purchaseRows(list){
     <td>${p.delivery_risk?statusTag("交付风险","red"):statusTag(PO_STATUS[p.status]||p.status,p.status==="open"?"blue":"green")}</td></tr>`);
 }
 function viewWorkbench(){
-  const wb=state.workbench,exceptions=filteredExceptions();
+  const wb=state.workbench,exceptions=filteredExceptions().filter(e=>["待处理","分析中","处置中"].includes(e.status));
   const risks=wb.delivery_risks.filter(o=>factoryMatch(o.factory_code));
   const purchases=wb.purchase_tracking.filter(p=>factoryMatch(p.factory_code));
   const todos=wb.todos.filter(t=>!state.factory||exceptions.some(e=>e.id===t.ref)||risks.some(o=>o.order_code===t.order_code));
@@ -203,7 +205,7 @@ function viewWorkbench(){
     ["待审批处置方案",wb.kpis.pending_approvals,"套",wb.kpis.pending_approvals>0],
     ["预计逾期采购订单",purchases.filter(p=>p.delivery_risk).length,"单",purchases.some(p=>p.delivery_risk)]];
   return `<div class="kpis">${kpis.map(([k,v,u,alert])=>`<div class="kpi ${alert&&v?"alert":""}"><span>${k}</span><b>${v}</b><em>${u}</em></div>`).join("")}</div>
-  ${panel("待处理异常",table([["异常编号"],["异常类型"],["涉及物料"],["影响订单"],["影响工厂"],["净缺口","num"],["风险等级"],["发现日期"],["处理状态"],["操作"]],exceptionRows(exceptions),"当前工厂范围暂无异常"))}
+  ${panel("待处理异常",table([["异常编号"],["异常类型"],["来源"],["涉及物料"],["影响订单"],["影响工厂"],["净缺口","num"],["风险等级"],["发现日期"],["处理状态"],["操作"]],exceptionRows(exceptions),"当前工厂范围暂无待处理异常"))}
   <div class="grid2"><div class="stack">
     ${panel("生产交付风险",table([["生产订单"],["产品"],["工厂"],["计划数量","num"],["可生产数量","num"],["缺口数量","num"],["满足率"],["计划交付"],["风险"]],orderRiskRows(risks),"暂无交付风险订单"))}
     ${panel("采购交付跟踪",table([["采购订单"],["供应商"],["物料"],["工厂"],["采购数量","num"],["已到货数量","num"],["预计到货"],["交付状态"]],purchaseRows(purchases)))}
@@ -374,26 +376,120 @@ async function transitionPlan(id,action,version){
 }
 
 function workflowSteps(exception,plans){
+  const byStatus={"待处理":1,"分析中":1,"处置中":2,"已解决":5,"已关闭":6};
+  let current=byStatus[exception.status]??1;
   const statuses=new Set(plans.map(p=>p.status));
-  let current=1;
-  if(plans.length)current=2;
-  if(statuses.has("PENDING_APPROVAL"))current=3;
-  if(statuses.has("APPROVED"))current=4;
-  if(statuses.has("EXECUTED"))current=5;
-  if(statuses.has("ROLLED_BACK"))current=6;
+  if(exception.status==="处置中"&&statuses.has("PENDING_APPROVAL"))current=3;
+  if(exception.status==="处置中"&&statuses.has("APPROVED"))current=4;
   const labels=["发现异常","分析影响","制定处置方案","提交审批","执行处置","验证结果","归档审计"];
   return `<div class="steps">${labels.map((label,i)=>`<div class="step ${i<current?"done":i===current?"current":""}"><i>${i<current?"✓":i+1}</i>${label}</div>`).join("")}</div>`;
 }
+function reportForm(){
+  if(!state.showReport)return "";
+  const materials=state.materials.map(m=>`<option value="${esc(m.code)}">${esc(m.code)} ${esc(m.name)}</option>`).join("");
+  const factories=state.workbench.factories.map(f=>`<option value="${esc(f.code)}">${esc(f.name)}</option>`).join("");
+  const orders=state.orders.map(o=>`<option value="${esc(o.order_code)}">${esc(o.order_code)} · ${esc(o.factory_name)} · 计划交付 ${esc(o.due_date)}</option>`).join("");
+  return `<section class="panel"><div class="panel-head"><h2>上报异常</h2><span class="hint">上报人 ${esc(ACTOR_NAME[$("actor").value]||$("actor").value)}</span></div>
+  <div class="formgrid">
+    <label>异常类型 <select id="report-type"><option>供应商延期</option><option>来料质量异常</option><option>物料短缺</option><option>设备故障</option><option>物流异常</option><option>其他</option></select></label>
+    <label>涉及物料 <select id="report-material">${materials}</select></label>
+    <label>工厂 <select id="report-factory">${factories}</select></label>
+    <label>风险等级 <select id="report-risk"><option>高</option><option selected>中</option><option>低</option></select></label>
+    <label>预计影响日期 <input id="report-date" type="date"></label>
+    <label>关联生产订单 <select id="report-order"><option value="">不关联订单</option>${orders}</select></label>
+    <label class="wide">情况说明 <textarea id="report-desc" placeholder="例如：供应商电话通知电芯批次延期，预计晚到 7 天"></textarea></label>
+  </div>
+  <div class="toolbar"><button class="primary" onclick="submitReport()">提交上报</button>
+  <button onclick="state.showReport=false;render()">取消</button></div></section>`;
+}
+async function submitReport(){
+  try{
+    const body={type:$("report-type").value,material_code:$("report-material").value,
+      factory_code:$("report-factory").value,risk_level:$("report-risk").value,
+      expected_impact_date:$("report-date").value||null,
+      description:$("report-desc").value.trim(),reporter:$("actor").value,
+      order_code:$("report-order").value||null,idempotency_key:state.reportKey};
+    const created=await post("/exceptions",body);
+    state.showReport=false;state.impactCache={};await loadAll();
+    showMsg(created.created?`异常 ${created.id} 上报成功，状态待处理`:`异常 ${created.id} 已存在，未重复创建`);
+    go("exceptions",created.id);
+  }catch(e){showMsg("上报失败："+e.message,true);}
+}
+function openReport(){state.showReport=true;state.reportKey="ui-report-"+Date.now()+"-"+Math.random().toString(36).slice(2,8);render();}
+function filterExceptions(){state.exceptionSource=$("exception-source").value;state.exceptionStatus=$("exception-status").value;render();}
+async function exceptionAction(code,action,toStatus){
+  const actor=$("actor").value;
+  try{
+    if(action==="analyze")await post(`/exceptions/${encodeURIComponent(code)}/analyze`,{actor});
+    else if(action==="transition")await post(`/exceptions/${encodeURIComponent(code)}/transition`,{actor,to_status:toStatus,note:""});
+    else if(action==="plans"){
+      const result=await post(`/exceptions/${encodeURIComponent(code)}/plans/generate`,{actor});
+      showMsg(result.message||`已生成 ${result.generated_plans.length} 套处置方案，异常进入处置中`);
+      state.impactCache={};await loadAll();render();return;
+    }
+    showMsg("异常状态已更新");
+  }catch(e){showMsg(e.message,true);}
+  state.impactCache={};await loadAll();render();
+}
+async function runDecision(code,persist){
+  try{
+    const body={actor:$("actor").value,persist_drafts:!!persist,
+      structured_params:{delay_days:14},idempotency_key:"ui-decision-"+code+"-"+Date.now()};
+    const r=await post(`/exceptions/${encodeURIComponent(code)}/decision-runs`,body);
+    showMsg(`决策分析 ${r.run_code}：${r.conclusion.summary||r.status}`);
+  }catch(e){showMsg("决策分析失败："+e.message,true);}
+  state.impactCache={};await loadAll();render();
+}
+function decisionPanel(detail){
+  const run=detail.latest_decision_run;
+  const head=`<div class="toolbar"><button class="primary" onclick="runDecision('${esc(detail.id)}',false)">运行决策分析</button>
+    <button onclick="runDecision('${esc(detail.id)}',true)">分析并生成草稿方案</button>
+    <span class="hint">动态编排真实执行轨迹；候选为现有固定策略，审批仍由人工完成</span></div>`;
+  if(!run)return panel("决策分析",head+"<p class=\"muted\">尚未运行决策分析</p>");
+  const rows=(run.trace||[]).map(t=>`<tr><td>${t.seq}</td><td>${esc(t.tool)}</td>
+    <td class="wrap">${esc(JSON.stringify(t.input))}</td>
+    <td class="wrap">${esc(JSON.stringify(t.output).slice(0,220))}</td>
+    <td class="wrap">${esc(t.decision_reason)}</td>
+    <td class="num">${num(t.duration_ms)} ms</td><td>${esc(t.status)}</td></tr>`);
+  return panel("决策分析",head+`<div class="facts">
+    <div class="fact"><span>运行编号</span><b>${esc(run.run_code)}</b></div>
+    <div class="fact"><span>状态</span><b>${esc(run.status)}</b></div>
+    <div class="fact"><span>Playbook</span><b>${esc(run.playbook)} v${esc(run.playbook_version)}</b></div>
+    <div class="fact" style="grid-column:1/-1"><span>结论</span><b>${esc(run.conclusion.summary||"-")}</b></div></div>`
+    +table([["序号"],["工具"],["关键输入"],["关键输出"],["决策原因"],["耗时","num"],["状态"]],rows,"暂无轨迹"));
+}
+async function closeException(code){
+  const reason=$("close-reason").value.trim();
+  if(!reason){showMsg("关闭原因不能为空",true);return;}
+  try{
+    await post(`/exceptions/${encodeURIComponent(code)}/close`,{actor:$("actor").value,reason});
+    showMsg(`异常 ${code} 已关闭，历史记录保留`);
+  }catch(e){showMsg("关闭失败："+e.message,true);}
+  state.impactCache={};await loadAll();render();
+}
 async function viewExceptions(){
-  const list=filteredExceptions();
-  const selected=list.find(e=>e.id===state.param);
+  let list=filteredExceptions();
+  if(state.exceptionSource)list=list.filter(e=>e.source===state.exceptionSource);
+  if(state.exceptionStatus)list=list.filter(e=>e.status===state.exceptionStatus);
+  const selected=filteredExceptions().find(e=>e.id===state.param);
   if(!selected){
-    return panel("异常管理",table([["异常编号"],["异常类型"],["涉及物料"],["影响订单"],["影响工厂"],["净缺口","num"],["风险等级"],["发现日期"],["处理状态"],["操作"]],exceptionRows(list),"暂无异常"));
+    return reportForm()+`<section class="panel"><div class="panel-head"><h2>异常管理</h2>
+      <button class="primary" onclick="openReport()">上报异常</button></div>
+      <div class="toolbar">
+      <label>来源 <select id="exception-source" onchange="filterExceptions()">
+        <option value="">全部来源</option>
+        <option value="system" ${state.exceptionSource==="system"?"selected":""}>系统自动检测</option>
+        <option value="manual" ${state.exceptionSource==="manual"?"selected":""}>人工上报</option></select></label>
+      <label>状态 <select id="exception-status" onchange="filterExceptions()">
+        <option value="">全部状态</option>
+        ${["待处理","分析中","处置中","已解决","已关闭"].map(x=>`<option ${state.exceptionStatus===x?"selected":""}>${x}</option>`).join("")}</select></label>
+      </div>
+      ${table([["异常编号"],["异常类型"],["来源"],["涉及物料"],["影响订单"],["影响工厂"],["净缺口","num"],["风险等级"],["发现日期"],["处理状态"],["操作"]],exceptionRows(list),"暂无符合条件的异常")}</section>`;
   }
-  const plans=selected.order_code?state.plans.filter(p=>p.order_code===selected.order_code):[];
+  const detail=await api("/exceptions/"+encodeURIComponent(selected.id));
+  const plans=detail.plans||[];
   let impact="";
-  if(selected.order_code){
-    const data=await orderImpact(selected.order_code);
+  if(detail.impact&&selected.order_code){
     const order=state.orders.find(o=>o.order_code===selected.order_code);
     impact=panel("影响分析",`
       <div class="facts">
@@ -401,25 +497,42 @@ async function viewExceptions(){
         <div class="fact"><span>计划数量</span><b>${num(order.planned_qty)} 台</b></div>
         <div class="fact"><span>可生产数量</span><b>${num(order.producible_qty)} 台</b></div>
         <div class="fact"><span>计划交付日期</span><b>${esc(order.due_date)}</b></div>
-      </div>${impactTable(data)}`);
+      </div>${impactTable(detail.impact)}`);
   }
+  const open=["待处理","分析中","处置中"].includes(detail.status);
+  const transitions={"待处理":["分析中","处置中"],"分析中":["处置中","待处理"],"处置中":["分析中","已解决"],"已解决":["处置中"],"已关闭":[]}[detail.status]||[];
+  const historyRows=(detail.history||[]).map(h=>`<tr><td>${esc(h.created_at.replace("T"," ").slice(0,19))}</td>
+    <td>${esc(ACTOR_NAME[h.actor]||h.actor)}</td><td>${esc(h.action)}</td>
+    <td>${esc(h.from_status||"-")} → ${esc(h.to_status||"-")}</td><td class="wrap">${esc(h.note)}</td></tr>`);
   return `<div class="toolbar" style="border:1px solid var(--line);margin-bottom:16px">
       <button onclick="go('exceptions')">返回异常列表</button>
-      ${selected.order_code?`<button class="primary" onclick="generatePlans('${esc(selected.order_code)}')">生成处置方案</button>`:""}
+      ${detail.status==="待处理"?`<button onclick="exceptionAction('${esc(detail.id)}','analyze')">开始分析</button>`:""}
+      ${open&&detail.order_code?`<button class="primary" onclick="exceptionAction('${esc(detail.id)}','plans')">生成处置方案</button>`:""}
+      ${transitions.filter(x=>!(detail.source==="system"&&x==="已解决")).map(x=>`<button onclick="exceptionAction('${esc(detail.id)}','transition','${x}')">转为${x}</button>`).join("")}
     </div>
-    ${workflowSteps(selected,plans)}
+    ${workflowSteps(detail,plans)}
     ${panel("异常详情",`<div class="facts">
-      <div class="fact"><span>异常编号</span><b>${esc(selected.id)}</b></div>
-      <div class="fact"><span>异常类型</span><b>${esc(selected.type)}</b></div>
-      <div class="fact"><span>关联工厂</span><b>${esc(selected.factory_name)}</b></div>
-      <div class="fact"><span>关联订单</span><b>${esc(selected.order_code||"-")}</b></div>
-      <div class="fact"><span>涉及物料</span><b>${esc(selected.material_code)} ${esc(selected.material_name)}</b></div>
-      <div class="fact"><span>净缺口</span><b>${selected.net_shortage===null?"-":num(selected.net_shortage)+" "+esc(selected.unit)}</b></div>
-      <div class="fact"><span>发现日期</span><b>${esc(selected.discovered_date)}</b></div>
-      <div class="fact"><span>当前状态</span><b>${esc(selected.status)}</b></div>
-    </div>`)}
+      <div class="fact"><span>异常编号</span><b>${esc(detail.id)}</b></div>
+      <div class="fact"><span>异常类型</span><b>${esc(detail.type)}</b></div>
+      <div class="fact"><span>异常来源</span><b>${esc(detail.source_label)}</b></div>
+      <div class="fact"><span>当前状态</span><b>${statusTag(detail.status,exceptionTone(detail.status))}</b></div>
+      <div class="fact"><span>关联工厂</span><b>${esc(detail.factory_name)}</b></div>
+      <div class="fact"><span>关联订单</span><b>${esc(detail.order_code||"-")}</b></div>
+      <div class="fact"><span>涉及物料</span><b>${esc(detail.material_code)} ${esc(detail.material_name)}</b></div>
+      <div class="fact"><span>风险等级</span><b>${riskTag(detail.risk_level)}</b></div>
+      <div class="fact"><span>上报人</span><b>${esc(ACTOR_NAME[detail.reporter]||detail.reporter)}</b></div>
+      <div class="fact"><span>发现日期</span><b>${esc(detail.discovered_date||"-")}</b></div>
+      <div class="fact"><span>预计影响日期</span><b>${esc(detail.expected_impact_date||detail.due_date||"-")}</b></div>
+      <div class="fact"><span>净缺口</span><b>${detail.net_shortage===null?"-":num(detail.net_shortage)+" "+esc(detail.unit||"")}</b></div>
+      <div class="fact" style="grid-column:1/-1"><span>情况说明</span><b>${esc(detail.description||"-")}</b></div>
+      ${detail.close_reason?`<div class="fact" style="grid-column:1/-1"><span>关闭原因</span><b>${esc(detail.close_reason)} · ${esc(ACTOR_NAME[detail.closed_by]||detail.closed_by||"")}</b></div>`:""}
+    </div>
+    ${detail.status!=="已关闭"?`<div class="toolbar"><label style="flex:1">关闭原因 <input id="close-reason" style="width:60%" placeholder="关闭必须填写原因，供应链经理操作"></label>
+    <button class="danger" onclick="closeException('${esc(detail.id)}')">关闭异常</button></div>`:""}`)}
     ${impact}
-    ${panel("处置方案",planTable(plans,false),"尚未生成处置方案")}`;
+    ${decisionPanel(detail)}
+    ${panel("处置方案",planTable(plans,false),"尚未生成处置方案")}
+    ${panel("处理历史",table([["时间"],["操作人"],["动作"],["状态变化"],["说明"]],historyRows,"暂无历史记录"))}`;
 }
 
 function viewPlans(){

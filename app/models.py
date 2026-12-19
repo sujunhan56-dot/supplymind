@@ -166,6 +166,10 @@ class Plan(Base):
     score: Mapped[float] = mapped_column(Float, default=0.0)
     detail: Mapped[str] = mapped_column(String(4096), default="{}")  # JSON: simulation summary
     created_by: Mapped[str] = mapped_column(String(64), default="planner")
+    exception_case_id: Mapped[int | None] = mapped_column(
+        ForeignKey("exception_cases.id"), nullable=True)
+    agent_run_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_runs.id"), nullable=True)
     approved_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     version: Mapped[int] = mapped_column(Integer, default=1)
     created_at: Mapped[dt.datetime] = mapped_column(
@@ -212,3 +216,120 @@ class ExecutionRecord(Base):
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime, default=lambda: dt.datetime.now(dt.timezone.utc))
     plan: Mapped[Plan] = relationship()
+
+
+class ExceptionCase(Base):
+    """Supply-chain exception with a managed lifecycle.
+
+    source: system (derived by recalculation from shortage / late PO /
+    unvalidated substitute) | manual (reported by a planner).
+    status: 待处理 -> 分析中 -> 处置中 -> 已解决 -> 已关闭.
+    System cases are never deleted: when recalculation no longer derives
+    them they move to 已解决; if the condition returns they reopen.
+    """
+    __tablename__ = "exception_cases"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(64), unique=True)
+    source: Mapped[str] = mapped_column(String(16), default="manual")
+    type: Mapped[str] = mapped_column(String(64))
+    material_id: Mapped[int | None] = mapped_column(
+        ForeignKey("materials.id"), nullable=True)
+    factory_id: Mapped[int | None] = mapped_column(
+        ForeignKey("factories.id"), nullable=True)
+    order_id: Mapped[int | None] = mapped_column(
+        ForeignKey("production_orders.id"), nullable=True)
+    risk_level: Mapped[str] = mapped_column(String(8), default="中")
+    status: Mapped[str] = mapped_column(String(16), default="待处理")
+    description: Mapped[str] = mapped_column(String(2048), default="")
+    reporter: Mapped[str] = mapped_column(String(64), default="system")
+    expected_impact_date: Mapped[dt.date | None] = mapped_column(
+        Date, nullable=True)
+    discovered_date: Mapped[dt.date | None] = mapped_column(Date, nullable=True)
+    close_reason: Mapped[str] = mapped_column(String(1024), default="")
+    closed_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    auto_resolved: Mapped[bool] = mapped_column(Boolean, default=False)
+    idempotency_key: Mapped[str | None] = mapped_column(
+        String(128), unique=True, nullable=True)
+    snapshot: Mapped[str] = mapped_column(String(4096), default="{}")
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime, default=lambda: dt.datetime.now(dt.timezone.utc))
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime, default=lambda: dt.datetime.now(dt.timezone.utc),
+        onupdate=lambda: dt.datetime.now(dt.timezone.utc))
+    material: Mapped[Material | None] = relationship()
+    factory: Mapped[Factory | None] = relationship()
+    order: Mapped[ProductionOrder | None] = relationship()
+
+
+class ExceptionEvent(Base):
+    """Append-only lifecycle history for an exception case."""
+    __tablename__ = "exception_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    case_id: Mapped[int] = mapped_column(ForeignKey("exception_cases.id"))
+    actor: Mapped[str] = mapped_column(String(64), default="system")
+    action: Mapped[str] = mapped_column(String(64))
+    from_status: Mapped[str] = mapped_column(String(16), default="")
+    to_status: Mapped[str] = mapped_column(String(16), default="")
+    note: Mapped[str] = mapped_column(String(2048), default="")
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime, default=lambda: dt.datetime.now(dt.timezone.utc))
+    case: Mapped[ExceptionCase] = relationship()
+
+
+class AgentRun(Base):
+    """One bounded-autonomy decision-agent run (stage 1).
+
+    State is isolated from ExceptionCase: a run finishing, failing or
+    finding no feasible plan never changes the exception lifecycle.
+    snapshot_hash fingerprints the business data the run saw;
+    replay-check only verifies hashes, it does not re-execute.
+    """
+    __tablename__ = "agent_runs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(48), unique=True)
+    exception_case_id: Mapped[int] = mapped_column(ForeignKey("exception_cases.id"))
+    order_id: Mapped[int | None] = mapped_column(
+        ForeignKey("production_orders.id"), nullable=True)
+    playbook: Mapped[str] = mapped_column(String(64), default="")
+    playbook_version: Mapped[str] = mapped_column(String(16), default="1")
+    status: Mapped[str] = mapped_column(String(32), default="RUNNING")
+    actor: Mapped[str] = mapped_column(String(64), default="planner")
+    input_context: Mapped[str] = mapped_column(String(8192), default="{}")
+    context_hash: Mapped[str] = mapped_column(String(64), default="")
+    snapshot_hash: Mapped[str] = mapped_column(String(64), default="")
+    strategy_params: Mapped[str] = mapped_column(String(2048), default="{}")
+    conclusion: Mapped[str] = mapped_column(String(8192), default="{}")
+    recommended_plan_id: Mapped[int | None] = mapped_column(
+        ForeignKey("plans.id"), nullable=True)
+    error_code: Mapped[str] = mapped_column(String(64), default="")
+    error_detail: Mapped[str] = mapped_column(String(2048), default="")
+    tool_call_count: Mapped[int] = mapped_column(Integer, default=0)
+    duration_ms: Mapped[float] = mapped_column(Float, default=0.0)
+    idempotency_key: Mapped[str | None] = mapped_column(
+        String(128), unique=True, nullable=True)
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime, default=lambda: dt.datetime.now(dt.timezone.utc))
+    finished_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime, nullable=True)
+
+
+class AgentToolCall(Base):
+    """Append-only real execution trace step of an AgentRun."""
+    __tablename__ = "agent_tool_calls"
+    __table_args__ = (UniqueConstraint("run_id", "seq"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("agent_runs.id"))
+    seq: Mapped[int] = mapped_column(Integer)
+    tool_name: Mapped[str] = mapped_column(String(64))
+    tool_version: Mapped[str] = mapped_column(String(16), default="1")
+    permission: Mapped[str] = mapped_column(String(16), default="read")
+    input_json: Mapped[str] = mapped_column(String(4096), default="{}")
+    input_hash: Mapped[str] = mapped_column(String(64), default="")
+    output_summary_json: Mapped[str] = mapped_column(String(8192), default="{}")
+    output_hash: Mapped[str] = mapped_column(String(64), default="")
+    status: Mapped[str] = mapped_column(String(16), default="success")
+    decision_reason: Mapped[str] = mapped_column(String(1024), default="")
+    error_code: Mapped[str] = mapped_column(String(64), default="")
+    duration_ms: Mapped[float] = mapped_column(Float, default=0.0)
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime, default=lambda: dt.datetime.now(dt.timezone.utc))

@@ -20,7 +20,7 @@ app/
               无法解析明确返回不支持+示例，绝不编造数字/不审批执行
   static/index.html  业务界面单页（九模块 ERP 布局，数据走 JSON API）
   main.py     FastAPI 接口层（只调用 engine/plans/workflow/agent，不含业务计算）
-tests/        引擎手算 + 方案/工作流 + 加固 + Agent/界面/演示/发布测试（159，app 覆盖率 94%）
+tests/        引擎手算 + 方案/工作流 + 加固 + Agent/界面/演示/发布/异常生命周期测试（187，app 覆盖率 93%）
 ```
 
 ## 数量语义（不可含糊）

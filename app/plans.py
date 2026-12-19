@@ -12,7 +12,9 @@ where they exist. No LLM is involved in any number.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
+from dataclasses import dataclass, field
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -55,6 +57,50 @@ def _usable(inv: Inventory | None) -> float:
     if inv is None:
         return 0.0
     return max(0.0, inv.on_hand - inv.allocated - inv.safety_stock)
+
+
+@dataclass
+class ProbeContext:
+    """Resource-probe results handed to generate() (stage-1 decision agent).
+
+    actions holds the exact action dicts computed by the probe step
+    (same private calculators as generate), so candidate quantities,
+    costs and constraints are identical to what was probed. Strategies
+    confirmed unavailable, or never probed, are not generated.
+    """
+    shortages: list[dict]
+    probed: set[str] = field(default_factory=set)
+    unavailable: dict[str, str] = field(default_factory=dict)
+    actions: dict[str, list[dict]] = field(default_factory=dict)
+    cover_by_material: dict[int, float] = field(default_factory=dict)
+
+    def fingerprint(self) -> str:
+        payload = {
+            "shortages": [(r["material_id"], round(r["net_shortage"], 6))
+                          for r in self.shortages],
+            "probed": sorted(self.probed),
+            "unavailable": self.unavailable,
+            "actions": {k: [(a["action_type"], a["material_id"],
+                             round(a["qty"], 6), round(a["cover_qty"], 6),
+                             round(a["total_cost"], 6)) for a in v]
+                        for k, v in sorted(self.actions.items())},
+        }
+        return hashlib.sha256(json.dumps(
+            payload, sort_keys=True).encode()).hexdigest()
+
+
+def _action_summary(session, actions):
+    mats = {m.id: m.code for m in session.scalars(select(Material))}
+    factories = {f.id: f.code for f in session.scalars(select(Factory))}
+    return [{
+        "action_type": a["action_type"],
+        "material_code": mats.get(a["material_id"]),
+        "substitute_code": mats.get(a.get("substitute_id")),
+        "from_factory_code": factories.get(a.get("from_factory_id")),
+        "purchase_order_code": a["detail"].get("po_code"),
+        "qty": a["qty"], "cover_qty": a["cover_qty"],
+        "total_cost": round(a["total_cost"], 2),
+    } for a in actions]
 
 
 class PlanGenerator:
@@ -246,36 +292,145 @@ class PlanGenerator:
             "fully_covers": simulated["producible_qty"] >= order.qty - EPS,
         }
 
-    def generate(self, order: ProductionOrder) -> list[dict]:
-        """Candidate plans ranked by the explicit scoring rule. Read-only."""
+    # ---------- read-only resource probes (decision agent stage 1) ----------
+    def shortages_for(self, order):
         baseline = self.analyzer.analyze_order(order)
         shortages = [m for m in baseline["materials"]
                      if m["is_leaf"] and m["net_shortage"] > EPS]
+        return baseline, shortages
+
+    def probe_substitutes(self, order, shortages):
+        actions = self._substitute_actions(order, shortages)
+        cover: dict[int, float] = {}
+        for a in actions:
+            cover[a["material_id"]] = cover.get(a["material_id"], 0.0) + a["cover_qty"]
+        rows = _action_summary(self.session, actions)
+        unvalidated = []
+        for row in shortages:
+            for sub in self.session.scalars(select(Substitute).where(
+                    Substitute.material_id == row["material_id"],
+                    Substitute.validated.is_(False))):
+                unvalidated.append({
+                    "material_code": row["code"],
+                    "substitute_code": self.materials[sub.substitute_id].code,
+                    "validated": False,
+                    "rejection_reason": "替代关系未验证，禁止自动切换"})
+        return {"strategy": "substitute", "available": bool(actions),
+                "actions": actions, "rows": rows, "cover_by_material": cover,
+                "rejected": unvalidated,
+                "rejection_reason": None if actions else
+                "无已验证替代料可用库存（或可用量扣除其他订单需求后为零）"}
+
+    def probe_transfers(self, order, shortages, remaining=None):
+        full = {m["material_id"]: m["net_shortage"] for m in shortages}
+        actions = self._transfer_actions(order, shortages, remaining or full)
+        cover: dict[int, float] = {}
+        for a in actions:
+            cover[a["material_id"]] = cover.get(a["material_id"], 0.0) + a["cover_qty"]
+        return {"strategy": "transfer", "available": bool(actions),
+                "actions": actions, "rows": _action_summary(self.session, actions),
+                "cover_by_material": cover,
+                "rejection_reason": None if actions else
+                "其他工厂扣除自身订单需求后无可调拨盈余"}
+
+    def probe_expedites(self, order, shortages):
+        actions = self._expedite_actions(order, shortages)
+        cover: dict[int, float] = {}
+        for a in actions:
+            cover[a["material_id"]] = cover.get(a["material_id"], 0.0) + a["cover_qty"]
+        return {"strategy": "expedite", "available": bool(actions),
+                "actions": actions, "rows": _action_summary(self.session, actions),
+                "cover_by_material": cover,
+                "rejection_reason": None if actions else
+                "本工厂无逾期 open 采购单可加急"}
+
+    def generate(self, order: ProductionOrder,
+                 probe_context: ProbeContext | None = None) -> list[dict]:
+        """Candidate plans ranked by the explicit scoring rule. Read-only.
+
+        Without probe_context: legacy behaviour, all fixed strategies.
+        With probe_context (decision agent): only probed-and-available
+        resource strategies are built, from the exact probed actions;
+        confirmed-unavailable or unprobed resources never reappear.
+        Strategy space stays the existing fixed set (no search/optimiser).
+        """
+        baseline, shortages = self.shortages_for(order)
         if not shortages:
             return []
+        if probe_context is not None:
+            probed_short = {(r["material_id"], round(r["net_shortage"], 6))
+                            for r in probe_context.shortages}
+            now_short = {(r["material_id"], round(r["net_shortage"], 6))
+                         for r in shortages}
+            if probed_short != now_short:
+                raise PlanError("探查缺口快照与当前数据不一致，拒绝生成方案")
         plans = []
-        sub_actions = self._substitute_actions(order, shortages)
-        plans.append(self._build(order, baseline, "substitute",
-                                 "合法替代料切换", sub_actions))
-        full_remaining = {m["material_id"]: m["net_shortage"] for m in shortages}
-        transfer_actions = self._transfer_actions(order, shortages, full_remaining)
-        plans.append(self._build(order, baseline, "transfer",
-                                 "跨工厂库存调拨", transfer_actions))
-        plans.append(self._build(order, baseline, "expedite",
-                                 "采购加急", self._expedite_actions(order, shortages)))
-        split = self._split_action(order, baseline)
-        plans.append(self._build(order, baseline, "split",
-                                 "拆分订单交付", [split] if split else []))
-        # Combined: substitute first, then transfer whatever is still short.
-        covered: dict[int, float] = {}
-        for a in sub_actions:
-            covered[a["material_id"]] = covered.get(a["material_id"], 0.0) + a["cover_qty"]
-        remaining = {mid: max(0.0, need - covered.get(mid, 0.0))
-                     for mid, need in full_remaining.items()}
-        combined = sub_actions + self._transfer_actions(order, shortages, remaining)
-        if len(combined) > len(sub_actions) and sub_actions:
-            plans.append(self._build(order, baseline, "combined",
-                                     "替代料 + 跨厂调拨组合", combined))
+        titles = {"substitute": "合法替代料切换", "transfer": "跨工厂库存调拨",
+                  "expedite": "采购加急"}
+        if probe_context is None:
+            sub_actions = self._substitute_actions(order, shortages)
+            transfer_actions = self._transfer_actions(
+                order, shortages,
+                {m["material_id"]: m["net_shortage"] for m in shortages})
+            expedite_actions = self._expedite_actions(order, shortages)
+            allowed = {"substitute", "transfer", "expedite", "split", "combined"}
+        else:
+            sub_actions = probe_context.actions.get("substitute", [])
+            transfer_actions = probe_context.actions.get("transfer", [])
+            expedite_actions = probe_context.actions.get("expedite", [])
+            allowed = set()
+            for strat in ("substitute", "transfer", "expedite"):
+                if strat in probe_context.probed and strat not in probe_context.unavailable:
+                    allowed.add(strat)
+            allowed.add("split")
+            if {"substitute", "transfer"} <= allowed:
+                allowed.add("combined")
+        if "substitute" in allowed:
+            plans.append(self._build(order, baseline, "substitute",
+                                     titles["substitute"], sub_actions))
+        if "transfer" in allowed:
+            plans.append(self._build(order, baseline, "transfer",
+                                     titles["transfer"], transfer_actions))
+        if "expedite" in allowed:
+            plans.append(self._build(order, baseline, "expedite",
+                                     titles["expedite"], expedite_actions))
+        if "split" in allowed:
+            split = self._split_action(order, baseline)
+            plans.append(self._build(order, baseline, "split",
+                                     "拆分订单交付", [split] if split else []))
+        if "combined" in allowed and sub_actions:
+            covered: dict[int, float] = {}
+            for a in sub_actions:
+                covered[a["material_id"]] = covered.get(a["material_id"], 0.0) + a["cover_qty"]
+            remaining = {m["material_id"]: max(
+                0.0, m["net_shortage"] - covered.get(m["material_id"], 0.0))
+                for m in shortages}
+            if probe_context is None:
+                combo_transfer = self._transfer_actions(order, shortages, remaining)
+            else:
+                # Reuse probed transfer actions, capped at remaining need,
+                # so quantities/costs stay consistent with the probe.
+                combo_transfer = []
+                need = dict(remaining)
+                for a in transfer_actions:
+                    mid = a["material_id"]
+                    if need.get(mid, 0.0) <= EPS:
+                        continue
+                    qty = min(a["qty"], need[mid])
+                    if qty <= EPS:
+                        continue
+                    b = dict(a)
+                    if qty < a["qty"]:
+                        price = unit_price(self.session, self.materials[mid])
+                        b["qty"] = qty
+                        b["cover_qty"] = qty
+                        b["total_cost"] = TRANSFER_FIXED_COST + qty * price * TRANSFER_COST_RATE
+                    combo_transfer.append(b)
+                    need[mid] -= qty
+            combined = sub_actions + combo_transfer
+            if combo_transfer:
+                plans.append(self._build(order, baseline, "combined",
+                                         "替代料 + 跨厂调拨组合", combined))
         ranked = [p for p in plans if p is not None]
         ranked.sort(key=lambda p: (-p["score"], p["total_cost"]))
         for i, plan in enumerate(ranked, 1):
@@ -284,7 +439,9 @@ class PlanGenerator:
         return ranked
 
     def persist(self, order: ProductionOrder, candidates: list[dict],
-                created_by: str = "planner") -> list[Plan]:
+                created_by: str = "planner",
+                exception_case_id: int | None = None,
+                agent_run_id: int | None = None) -> list[Plan]:
         """Persist candidates as DRAFT plans (no inventory is touched)."""
         stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d%H%M%S%f")
         plans = []
@@ -298,6 +455,8 @@ class PlanGenerator:
                 total_cost=cand["total_cost"], risk_score=cand["risk_score"],
                 lead_time_impact_days=cand["lead_time_impact_days"],
                 score=cand["score"], created_by=created_by,
+                exception_case_id=exception_case_id,
+                agent_run_id=agent_run_id,
                 detail=json.dumps({
                     "remaining_leaf_shortages": cand["remaining_leaf_shortages"],
                     "fully_covers": cand["fully_covers"], "rank": cand["rank"],

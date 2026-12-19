@@ -209,15 +209,21 @@ def reject_plan(plan_id: int, req: TransitionRequest,
 @app.post("/plans/{plan_id}/execute")
 def execute_plan(plan_id: int, req: ExecuteRequest,
                  session: Session = Depends(get_session)):
-    return _workflow_call(workflow.execute_plan, session, plan_id, req.actor,
-                          req.idempotency_key, req.expected_version)
+    result = _workflow_call(workflow.execute_plan, session, plan_id,
+                            req.actor, req.idempotency_key,
+                            req.expected_version)
+    _sync_exceptions(session)
+    return result
 
 
 @app.post("/plans/{plan_id}/rollback")
 def rollback_plan(plan_id: int, req: ExecuteRequest,
                   session: Session = Depends(get_session)):
-    return _workflow_call(workflow.rollback_plan, session, plan_id, req.actor,
-                          req.idempotency_key, req.expected_version)
+    result = _workflow_call(workflow.rollback_plan, session, plan_id,
+                            req.actor, req.idempotency_key,
+                            req.expected_version)
+    _sync_exceptions(session)
+    return result
 
 
 @app.get("/audit-logs")
@@ -364,25 +370,8 @@ def _purchase_rows(session: Session, order_rows: list[dict]) -> list[dict]:
     return rows
 
 
-def _exception_rows(session: Session, order_rows: list[dict],
-                    purchase_rows: list[dict]) -> list[dict]:
-    plans = list(session.scalars(select(Plan)))
-    plan_status_by_order: dict[str, set[str]] = {}
-    for plan in plans:
-        plan_status_by_order.setdefault(plan.order.code, set()).add(plan.status)
-
-    def handling_status(order_code: str) -> str:
-        statuses = plan_status_by_order.get(order_code, set())
-        if "EXECUTED" in statuses:
-            return "已执行"
-        if "PENDING_APPROVAL" in statuses:
-            return "待审批"
-        if "APPROVED" in statuses:
-            return "待执行"
-        if statuses & {"DRAFT", "VALIDATED"}:
-            return "处置中"
-        return "待处理"
-
+def _derived_exception_rows(session: Session, order_rows: list[dict],
+                            purchase_rows: list[dict]) -> list[dict]:
     exceptions = []
     analyzer = ImpactAnalyzer(session)
     orders = {o.code: o for o in session.scalars(select(ProductionOrder))}
@@ -408,7 +397,7 @@ def _exception_rows(session: Session, order_rows: list[dict],
                 "risk_level": "高" if fill < 0.8 else "中",
                 "discovered_date": BASE_DATE.isoformat(),
                 "due_date": row["due_date"],
-                "status": handling_status(row["order_code"]),
+                "status": "待处理",
             })
     for po in purchase_rows:
         if not po["delivery_risk"]:
@@ -431,7 +420,7 @@ def _exception_rows(session: Session, order_rows: list[dict],
                 "discovered_date": BASE_DATE.isoformat(),
                 "due_date": next(o["due_date"] for o in order_rows
                                  if o["order_code"] == order_code),
-                "status": handling_status(order_code),
+                "status": "待处理",
             })
     for sub in session.scalars(select(Substitute).where(
             Substitute.validated.is_(False))):
@@ -450,11 +439,22 @@ def _exception_rows(session: Session, order_rows: list[dict],
             "risk_level": "中",
             "discovered_date": BASE_DATE.isoformat(),
             "due_date": None,
-            "status": "待确认",
+            "status": "待处理",
         })
     rank = {"高": 0, "中": 1, "低": 2}
     exceptions.sort(key=lambda e: (rank[e["risk_level"]], e["id"]))
     return exceptions
+
+
+
+def _exception_rows(session: Session, order_rows: list[dict],
+                    purchase_rows: list[dict]) -> list[dict]:
+    """Derived system exceptions synchronised into persisted cases,
+    merged with manual reports (one lifecycle, history retained)."""
+    from .exception_cases import sync_system_cases
+    derived = _derived_exception_rows(session, order_rows, purchase_rows)
+    shortages = {o["order_code"]: o["leaf_shortages"] for o in order_rows}
+    return sync_system_cases(session, derived, shortages)
 
 
 @app.get("/workbench")
@@ -469,7 +469,7 @@ def workbench(session: Session = Depends(get_session)):
         "kind": "异常处理", "title": f"{e['type']} {e['material_code']}",
         "ref": e["id"], "order_code": e["order_code"],
         "risk_level": e["risk_level"], "status": e["status"],
-    } for e in exceptions if e["status"] in ("待处理", "待确认")]
+    } for e in exceptions if e["status"] in ("待处理", "分析中")]
     todos += [{
         "kind": "方案审批", "title": p["title"], "ref": p["code"],
         "order_code": p["order_code"], "risk_level": "高",
@@ -481,10 +481,11 @@ def workbench(session: Session = Depends(get_session)):
             select(Factory).order_by(Factory.code))],
         "kpis": {
             "open_exceptions": len([e for e in exceptions
-                                    if e["status"] != "已执行"]),
+                                    if e["status"] in ("待处理", "分析中", "处置中")]),
             "shortage_risk_orders": len([o for o in order_rows if o["at_risk"]]),
             "impacted_orders": len({e["order_code"] for e in exceptions
-                                    if e["order_code"]}),
+                                    if e["order_code"] and e["status"] in
+                                    ("待处理", "分析中", "处置中")}),
             "pending_approvals": len(pending),
             "late_purchase_orders": len([p for p in purchase_rows
                                          if p["delivery_risk"]]),
@@ -509,10 +510,159 @@ def purchase_orders(session: Session = Depends(get_session)):
 
 
 @app.get("/exceptions")
-def exceptions(session: Session = Depends(get_session)):
+def exceptions(source: str | None = None, status: str | None = None,
+               session: Session = Depends(get_session)):
     order_rows = _order_rows(session)
-    return {"exceptions": _exception_rows(
-        session, order_rows, _purchase_rows(session, order_rows))}
+    rows = _exception_rows(session, order_rows,
+                           _purchase_rows(session, order_rows))
+    if source:
+        rows = [r for r in rows if r["source"] == source]
+    if status:
+        rows = [r for r in rows if r["status"] == status]
+    return {"exceptions": rows}
+
+
+# ---------- exception reporting & lifecycle ----------
+import datetime as _dt  # noqa: E402
+
+from . import exception_cases as _exc  # noqa: E402
+
+
+class ExceptionCreateRequest(BaseModel):
+    type: str = Field(min_length=1, max_length=64)
+    material_code: str = Field(min_length=1)
+    factory_code: str = Field(min_length=1)
+    risk_level: str = "中"
+    expected_impact_date: _dt.date | None = None
+    description: str = Field(min_length=1, max_length=2048)
+    reporter: str = Field(default="planner", min_length=1)
+    order_code: str | None = None
+    idempotency_key: str | None = None
+
+
+class ExceptionTransitionRequest(BaseModel):
+    actor: str = Field(min_length=1)
+    to_status: str = Field(min_length=1)
+    note: str = ""
+
+
+class ExceptionCloseRequest(BaseModel):
+    actor: str = Field(min_length=1)
+    reason: str = Field(min_length=1, max_length=1024)
+
+
+class ExceptionActorRequest(BaseModel):
+    actor: str = Field(min_length=1)
+
+
+def _exc_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except _exc.PermissionDenied as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except _exc.ExceptionError as exc:
+        status = 404 if "不存在" in str(exc) else 422
+        raise HTTPException(status, str(exc)) from exc
+
+
+def _sync_exceptions(session: Session) -> list[dict]:
+    order_rows = _order_rows(session)
+    return _exception_rows(session, order_rows,
+                           _purchase_rows(session, order_rows))
+
+
+def _exception_detail(session: Session, code: str) -> dict:
+    _sync_exceptions(session)
+    case = _exc_call(_exc.get_case, session, code)
+    detail = _exc.case_to_dict(session, case)
+    detail["history"] = _exc.history(session, case)
+    detail["impact"] = None
+    if case.order is not None:
+        try:
+            detail["impact"] = ImpactAnalyzer(session).analyze_order(case.order)
+        except (CycleError, DataIntegrityError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+    from .decision.trace import run_to_dict as _run_dict
+    from .models import AgentRun as _AgentRun
+    _latest = session.scalar(select(_AgentRun).where(
+        _AgentRun.exception_case_id == case.id).order_by(_AgentRun.id.desc()))
+    detail["latest_decision_run"] = _run_dict(session, _latest) if _latest else None
+    detail["plans"] = [plan_to_dict(session, p) for p in session.scalars(
+        select(Plan).where(Plan.order_id == case.order_id)
+        .order_by(Plan.id.desc()))] if case.order_id else []
+    return detail
+
+
+@app.post("/exceptions", status_code=201)
+def create_exception(req: ExceptionCreateRequest,
+                     session: Session = Depends(get_session)):
+    case, created = _exc_call(
+        _exc.create_manual, session, type=req.type,
+        material_code=req.material_code, factory_code=req.factory_code,
+        risk_level=req.risk_level,
+        expected_impact_date=req.expected_impact_date,
+        description=req.description, reporter=req.reporter,
+        order_code=req.order_code, idempotency_key=req.idempotency_key,
+        discovered_date=BASE_DATE)
+    detail = _exc.case_to_dict(session, case)
+    detail["created"] = created
+    detail["history"] = _exc.history(session, case)
+    return detail
+
+
+@app.get("/exceptions/{code}")
+def get_exception(code: str, session: Session = Depends(get_session)):
+    return _exception_detail(session, code)
+
+
+@app.post("/exceptions/{code}/analyze")
+def analyze_exception(code: str, req: ExceptionActorRequest,
+                      session: Session = Depends(get_session)):
+    _sync_exceptions(session)
+    _exc_call(_exc.mark_analyzing, session, code, req.actor)
+    return _exception_detail(session, code)
+
+
+@app.post("/exceptions/{code}/transition")
+def transition_exception(code: str, req: ExceptionTransitionRequest,
+                         session: Session = Depends(get_session)):
+    _sync_exceptions(session)
+    _exc_call(_exc.transition, session, code, req.actor, req.to_status,
+              req.note)
+    return _exception_detail(session, code)
+
+
+@app.post("/exceptions/{code}/close")
+def close_exception(code: str, req: ExceptionCloseRequest,
+                    session: Session = Depends(get_session)):
+    _sync_exceptions(session)
+    _exc_call(_exc.close_case, session, code, req.actor, req.reason)
+    return _exception_detail(session, code)
+
+
+@app.post("/exceptions/{code}/plans/generate")
+def generate_exception_plans(code: str, req: ExceptionActorRequest,
+                             session: Session = Depends(get_session)):
+    _sync_exceptions(session)
+    case = _exc_call(_exc.get_case, session, code)
+    if case.order is None:
+        raise HTTPException(
+            422, "该异常未关联生产订单，不能生成处置方案；"
+                 "请在上报时关联订单，或先处理关联订单的系统异常")
+    _exc_call(_exc.mark_disposing, session, code, req.actor)
+    try:
+        generator = PlanGenerator(session)
+        candidates = generator.generate(case.order)
+        plans = (generator.persist(case.order, candidates,
+                                   created_by=req.actor)
+                 if candidates else [])
+    except (CycleError, DataIntegrityError, PlanError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    detail = _exception_detail(session, code)
+    detail["generated_plans"] = [plan_to_dict(session, p) for p in plans]
+    if not candidates:
+        detail["message"] = "关联订单当前无叶子物料缺口，无需处置方案"
+    return detail
 
 
 @app.get("/materials")
@@ -600,3 +750,57 @@ def bom_tree(code: str, qty: float = 1.0, factory_code: str = "F-SH",
     return {"product": code, "qty": qty, "factory_code": factory_code,
             "factory_name": factory.name,
             "tree": node(root, qty, 0, root.code, None, None)}
+
+
+# ---------- decision agent stage 1: dynamic orchestration + trace ----------
+from .decision import replay_check as _replay_check  # noqa: E402
+from .decision import run_decision as _run_decision  # noqa: E402
+from .decision.trace import run_to_dict as _run_to_dict  # noqa: E402
+from .models import AgentRun  # noqa: E402
+
+
+class DecisionRunRequest(BaseModel):
+    actor: str = Field(default="planner", min_length=1)
+    persist_drafts: bool = False
+    structured_params: dict | None = None
+    idempotency_key: str | None = None
+
+
+@app.post("/exceptions/{code}/decision-runs", status_code=201)
+def create_decision_run(code: str, req: DecisionRunRequest,
+                        session: Session = Depends(get_session)):
+    _sync_exceptions(session)
+    try:
+        return _run_decision(
+            session, code, actor=req.actor,
+            persist_drafts=req.persist_drafts,
+            structured_params=req.structured_params,
+            idempotency_key=req.idempotency_key)
+    except _exc.ExceptionError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/exceptions/{code}/decision-runs")
+def list_decision_runs(code: str, session: Session = Depends(get_session)):
+    _sync_exceptions(session)
+    case = _exc_call(_exc.get_case, session, code)
+    runs = session.scalars(select(AgentRun).where(
+        AgentRun.exception_case_id == case.id).order_by(AgentRun.id.desc()))
+    return {"runs": [_run_to_dict(session, r) for r in runs]}
+
+
+@app.get("/decision-runs/{run_code}")
+def get_decision_run(run_code: str, session: Session = Depends(get_session)):
+    run = session.scalar(select(AgentRun).where(AgentRun.code == run_code))
+    if run is None:
+        raise HTTPException(404, f"决策运行不存在: {run_code}")
+    return _run_to_dict(session, run)
+
+
+@app.post("/decision-runs/{run_code}/replay-check")
+def decision_replay_check(run_code: str,
+                          session: Session = Depends(get_session)):
+    run = session.scalar(select(AgentRun).where(AgentRun.code == run_code))
+    if run is None:
+        raise HTTPException(404, f"决策运行不存在: {run_code}")
+    return _replay_check(session, run)

@@ -9,7 +9,7 @@
 BOM 环状依赖检测并阻止计算；数据问题明确报错，不伪造结果。
 无任何 LLM API Key 时核心业务可完整演示。
 
-## 当前状态（Phase 1-7 已完成，159 测试；5 天冲刺 2026-12-19 启动，目标 2026-12-24 交付）
+## 当前状态（Phase 1-7 已完成，187 测试；5 天冲刺 2026-12-19 启动，目标 2026-12-24 交付）
 
 - 数据模型：工厂/产线/物料/多级 BOM/库存/供应商/采购订单（在途）/
   生产订单/替代料关系/审计日志（SQLAlchemy + SQLite）
@@ -28,6 +28,12 @@ BOM 环状依赖检测并阻止计算；数据问题明确报错，不伪造结�
   engine/plans 真实计算，如“电芯供应商延期14天”“上海订单缺多少料”
   “生成处置方案”；无法解析明确返回不支持+可支持问法示例，绝不编造
   数字，不批准/执行/回滚。端点 `POST /agent/ask`、`GET /agent/capabilities`
+- 异常上报与生命周期（`app/exception_cases.py`）：系统自动检测异常
+  落库同步（缺料/采购延迟/未验证替代料），与人工上报异常共用五状态
+  生命周期 待处理→分析中→处置中→已解决→已关闭；系统异常不能手动
+  消除，处置执行后重新计算验证自动解决、回滚自动重开；人工异常可
+  关联订单进入影响分析→方案→审批→执行闭环，关闭须供应链经理填写
+  原因，重复提交幂等，全程历史与审计保留
 - 业务界面（`app/static/index.html`）：左侧导航九模块——工作台、生产
   订单、物料管理、BOM 管理、采购管理、异常管理、处置方案、审批中心、
   系统审计；异常详情串联影响分析、方案生成、审批、执行、回滚与审计。
@@ -40,8 +46,9 @@ BOM 环状依赖检测并阻止计算；数据问题明确报错，不伪造结�
   validate/submit/approve/reject/execute/rollback、`/audit-logs`、
   `/agent/ask` `/agent/capabilities` `/executions` `/workbench`
   `/production-orders` `/materials` `/purchase-orders` `/exceptions`
+  及上报/详情/analyze/transition/close/plans/generate
   `/bom/{code}/tree`，页面 `/` 与 `/dashboard`
-- 测试：159 passed，app 覆盖率 94%（见 TEST_REPORT.md）
+- 测试：187 passed，app 覆盖率 93%（见 TEST_REPORT.md）
 - 端到端演示脚本 `scripts/demo.py`：内存库跑通影响分析→延期模拟→
   Agent→方案→审批→执行（幂等）→回滚恢复，不改演示库
 
@@ -80,3 +87,10 @@ Docker（镜像未实测：本环境无 Docker，见 BLOCKERS.md；Dockerfile �
 PROJECT_PLAN.md / TASK_BOARD.md / DECISIONS.md / DEVLOG.md /
 TEST_REPORT.md / BLOCKERS.md / docs/ARCHITECTURE.md /
 docs/DEMO.md（5 分钟演示路径与发布前待验证清单）
+
+## 决策分析（阶段一）
+
+异常详情可运行决策分析：按异常类型 Playbook 动态调用只读探查工具，
+根据结果决定继续/终止/切换路径，真实轨迹落库可查；候选方案仍由
+现有固定策略生成器产生（无 LLM、无 OR-Tools、无自主策略搜索），
+落 DRAFT 后仍需人工审批。设备故障/质量/运输异常暂不支持真分析。
