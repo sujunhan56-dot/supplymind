@@ -17,11 +17,14 @@ import json
 from dataclasses import dataclass, field
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .engine import EPS, DataIntegrityError, ImpactAnalyzer
 from .models import (
-    Factory, Inventory, Material, Plan, PlanAction, ProductionOrder,
+    AuditLog, Factory, Inventory, Material, Plan, PlanAction,
+    PlanGenerationRecord,
+    ProductionOrder,
     PurchaseOrder, Substitute,
 )
 
@@ -511,7 +514,8 @@ class PlanGenerator:
     def persist(self, order: ProductionOrder, candidates: list[dict],
                 created_by: str = "planner",
                 exception_case_id: int | None = None,
-                agent_run_id: int | None = None) -> list[Plan]:
+                agent_run_id: int | None = None,
+                commit: bool = True) -> list[Plan]:
         """Persist candidates as DRAFT plans (no inventory is touched)."""
         stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d%H%M%S%f")
         plans = []
@@ -546,8 +550,73 @@ class PlanGenerator:
                     unit_cost=a["unit_cost"], total_cost=a["total_cost"],
                     detail=json.dumps(a["detail"], ensure_ascii=False)))
             plans.append(plan)
-        self.session.commit()
+        if commit:
+            self.session.commit()
+        else:
+            self.session.flush()
         return plans
+
+def generate_and_persist_idempotent(
+        session: Session, order: ProductionOrder, *, created_by: str,
+        idempotency_key: str | None, scope: str,
+        exception_case_id: int | None = None) -> tuple[list[Plan], bool]:
+    """Generate + persist drafts once per idempotency key (stage D-2).
+
+    Returns (plans, replayed). Without a key this is the legacy
+    generate+persist. With a key, the PlanGenerationRecord row and the
+    draft plans commit in one transaction; a replay (including a lost
+    response retried by the caller, or a concurrent duplicate losing
+    the unique-key race) returns the original plans and creates none.
+    Key reuse for another scope/order/creator raises PlanError.
+    """
+    key = (idempotency_key or "").strip()
+    generator = PlanGenerator(session)
+    if not key:
+        candidates = generator.generate(order)
+        plans = (generator.persist(order, candidates, created_by=created_by,
+                                   exception_case_id=exception_case_id)
+                 if candidates else [])
+        return plans, False
+
+    def _replay(record: PlanGenerationRecord) -> list[Plan]:
+        if (record.scope != scope or record.order_id != order.id
+                or record.created_by != created_by
+                or (record.exception_case_id is not None
+                    and record.exception_case_id
+                    != (exception_case_id
+                        if exception_case_id is not None else -1))):
+            raise PlanError("幂等键已被其他方案生成请求使用")
+        ids = json.loads(record.plan_ids or "[]")
+        by_id = {p.id: p for p in session.scalars(
+            select(Plan).where(Plan.id.in_(ids)))} if ids else {}
+        return [by_id[i] for i in ids if i in by_id]
+
+    existing = session.scalar(select(PlanGenerationRecord).where(
+        PlanGenerationRecord.idempotency_key == key))
+    if existing is not None:
+        return _replay(existing), True
+    candidates = generator.generate(order)
+    plans = (generator.persist(order, candidates, created_by=created_by,
+                               exception_case_id=exception_case_id,
+                               commit=False) if candidates else [])
+    session.add(PlanGenerationRecord(
+        idempotency_key=key, scope=scope, order_id=order.id,
+        created_by=created_by,
+        exception_case_id=(exception_case_id
+                           if exception_case_id is not None else -1),
+        plan_ids=json.dumps([p.id for p in plans])))
+    try:
+        session.commit()
+    except IntegrityError:
+        # Concurrent duplicate won the unique-key race: discard our
+        # uncommitted drafts and replay the winner's batch.
+        session.rollback()
+        winner = session.scalar(select(PlanGenerationRecord).where(
+            PlanGenerationRecord.idempotency_key == key))
+        if winner is None:
+            raise
+        return _replay(winner), True
+    return plans, False
 
 
 def plan_to_dict(session: Session, plan: Plan) -> dict:
@@ -577,6 +646,68 @@ def plan_to_dict(session: Session, plan: Plan) -> dict:
             "qty": a.qty, "cover_qty": a.cover_qty,
             "unit_cost": a.unit_cost, "total_cost": a.total_cost,
             "detail": json.loads(a.detail or "{}")})
+    # Current, read-only impact summary for confirmation dialogs: values
+    # are read from live inventory / PO / order rows at serialization time,
+    # so execute and rollback dialogs show real current state, not the
+    # stale figures captured when the plan was generated.
+    order = plan.order
+    inventories = {(i.factory_id, i.material_id): i
+                   for i in session.scalars(select(Inventory))}
+    po_rows = {p.id: p for p in session.scalars(select(PurchaseOrder))}
+    impact = []
+    for a in actions:
+        qty = a["qty"]
+        if a["action_type"] == "substitute":
+            inv = inventories.get((order.factory_id,
+                                   next((m.id for m in materials.values()
+                                         if m.code == a["substitute"]), None))) if order else None
+            impact.append({"action_type": "substitute",
+                           "label": f"预留替代料 {a['substitute']} {a['substitute_name'] or ''}",
+                           "current": f"已分配 {inv.allocated if inv else 0:g} {a['unit'] or ''}",
+                           "execute_effect": f"已分配增加 {qty:g} 至 {(inv.allocated if inv else 0) + qty:g}",
+                           "rollback_effect": f"已分配减少 {qty:g} 至 {(inv.allocated if inv else 0) - qty:g}"})
+        elif a["action_type"] == "transfer":
+            src_id = next((f.id for f in factories.values()
+                           if f.code == a["from_factory"]), None)
+            dst_id = next((f.id for f in factories.values()
+                           if f.code == a["to_factory"]), None)
+            mat_id = next((m.id for m in materials.values()
+                           if m.code == a["material"]), None)
+            src_inv = inventories.get((src_id, mat_id))
+            dst_inv = inventories.get((dst_id, mat_id))
+            src_on = src_inv.on_hand if src_inv else 0
+            dst_on = dst_inv.on_hand if dst_inv else 0
+            impact.append({"action_type": "transfer",
+                           "label": f"调拨 {a['material']} {a['material_name'] or ''} {qty:g} {a['unit'] or ''}（{a['from_factory_name'] or a['from_factory']} → {a['to_factory_name'] or a['to_factory']}）",
+                           "current": f"调出厂库存 {src_on:g}，调入厂库存 {dst_on:g}",
+                           "execute_effect": f"调出厂 {src_on:g} → {src_on - qty:g}，调入厂 {dst_on:g} → {dst_on + qty:g}",
+                           "rollback_effect": f"调出厂 {src_on:g} → {src_on + qty:g}，调入厂 {dst_on:g} → {dst_on - qty:g}"})
+        elif a["action_type"] == "expedite":
+            po = po_rows.get(a["purchase_order_id"])
+            eta = po.eta.isoformat() if po else "-"
+            due = order.due_date.isoformat() if order else "-"
+            impact.append({"action_type": "expedite",
+                           "label": f"采购加急 {a['purchase_order_code'] or ''} {a['material']} {a['material_name'] or ''}",
+                           "current": f"采购单预计到货 {eta}，订单交付日期 {due}",
+                           "execute_effect": f"预计到货提前至 {due}",
+                           "rollback_effect": "预计到货恢复至执行前日期（以执行快照为准）"})
+        elif a["action_type"] == "split":
+            oq = order.qty if order else 0
+            impact.append({"action_type": "split",
+                           "label": f"拆分交付 {qty:g} 台延期 {a['detail'].get('delay_days', 0)} 天",
+                           "current": f"订单 {order.code if order else '-'} 当前数量 {oq:g} 台",
+                           "execute_effect": f"原订单 {oq:g} → {oq - qty:g} 台，新建拆分订单 {order.code if order else ''}-B {qty:g} 台",
+                           "rollback_effect": f"删除拆分订单，原订单恢复至 {oq + qty:g} 台"})
+        else:
+            impact.append({"action_type": a["action_type"],
+                           "label": f"{a['action_type']} {a['material'] or ''} {qty:g}",
+                           "current": "-", "execute_effect": "-",
+                           "rollback_effect": "-"})
+    history = [{"actor": r.actor, "action": r.action, "detail": r.detail,
+                "created_at": r.created_at.isoformat()}
+               for r in session.scalars(select(AuditLog).where(
+                   AuditLog.entity == f"plan:{plan.code}")
+                   .order_by(AuditLog.id))]
     return {
         "id": plan.id, "code": plan.code, "strategy": plan.strategy,
         "title": plan.title, "status": plan.status, "version": plan.version,
@@ -591,4 +722,5 @@ def plan_to_dict(session: Session, plan: Plan) -> dict:
         "lead_time_impact_days": plan.lead_time_impact_days,
         "score": plan.score, "created_by": plan.created_by,
         "approved_by": plan.approved_by,
-        "detail": json.loads(plan.detail or "{}"), "actions": actions}
+        "detail": json.loads(plan.detail or "{}"), "actions": actions,
+        "impact_summary": impact, "history": history}

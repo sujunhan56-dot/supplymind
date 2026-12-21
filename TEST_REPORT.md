@@ -1,11 +1,50 @@
 # 测试报告
 
-最近运行：2026-12-19 SM-020 阶段三 3C 后，
+最近运行：2026-12-21 产品阶段 D-4 最终回归，499 passed(原 497 保留 + 新增 2 项 tests/test_stage_d4_closed_loop.py 完整闭环 API 回归)、0 failed、0 skipped、覆盖率 92%(4735 语句、362 未覆盖)，未推送。D-4 部署验证：新鲜库 uvicorn 实际启动 /health 正常(llm_configured=false)；旧库副本迁移新表 plan_generation_records 自动创建、原有各表行数不变；Docker 本环境无命令未实测；远程 CI 未运行本地 499(未推，远程 #8 259 不混算)；阶段 C/D 四分辨率截图因 Chromium 策略拦截未取得，不以旧图冒充。此前：2026-12-21 产品阶段 D-3 交互完整性后，497 passed(原 489 保留 + 新增 8 项 tests/test_stage_d3_interaction.py)、0 failed、0 skipped、覆盖率 92%，未推送。此前：产品阶段 D-2 幂等边界修复后，489 passed(原 479 保留 + 新增 10 项 tests/test_stage_d2_idempotency_fix.py)、0 failed、0 skipped、覆盖率 92%，未推送。此前：产品阶段 D-2 后，479 passed(原 472 保留 + 新增 7 项 tests/test_stage_d2_idempotency.py)、0 failed、0 skipped、覆盖率 92%，未推送。此前：产品阶段 D-1 后，472 passed(原 465 保留 + 新增 7 项 tests/test_stage_d1_confirm.py)、0 failed、0 skipped、覆盖率 92%，未推送。此前：产品阶段 C 后，465 passed（原 460
+保留 + 新增 5 项 tests/test_stage_c_product.py）、
+0 failed、0 skipped、覆盖率 92%，未推送。此前：阶段 A/B 收尾核查后，460 passed（原 458
+保留 + 新增 2 项旧库迁移 tests/test_db_migration_old.py）、
+0 failed、0 skipped、覆盖率 92%，未推送。此前：产品阶段 B 信息架构后，458 passed、
+0 failed、0 skipped、覆盖率 92%，未推送。此前：产品阶段 A 视觉规范后，458 passed、
+0 failed、0 skipped、覆盖率 92%，未推送。此前：3B-F 四条业务路径最终回归后，
+458 passed（原 410 保留 + 新增 48 项四路径 x 12 场景参数化
+回归 tests/test_llm_paths_3bf.py）、0 failed、0 skipped、
+覆盖率 92%，未推送。此前：3B-E 60秒总期限闭环后 410 passed。
+此前：3B-D 补充中途拒绝原因持久化后 396 passed。
+此前：3B-D 统一重试治理后 395 passed、
+0 failed、0 skipped、覆盖率 92%，未推送；远程 CI #8 259 不混算。
+此前：3B-C 第一步 Provider 单次传输化后 364 passed、92%。
+此前：启动恢复接线后 331 passed、0 skipped、覆盖率 92%。
+此前：审计表三缺陷修复后 328 passed（原 319 + 新增 9 项）。
+此前：2026-12-19 SM-026 阶段三 3D-B 审计表后，
 `.venv/bin/python -m pytest -q --cov=app --cov-report=term` →
-**259 passed，app 覆盖率 92%**（3380 语句、260 未覆盖；llm/provider
-79% 最低，llm/explanation 90%，models/seed/db 100%）。在 3B 237 项
-基础上新增 LLM 3C 22 项，原有测试未删减或弱化。pytest-cov 已写入
-requirements-dev.txt。
+**319 passed，app 覆盖率 92%**（4216 语句、327 未覆盖）。在
+309 项基础上新增 10 项审计表测试：逐尝试落库与关联 ID、
+错误未知成本 NULL、拒绝 attempt_no=0、日上限持久化跨预算
+与双线程并发、审计写失败 fail-closed 不发调用、结算失败
+显式报错行保持 reserved、reserve_attempt 第二行、旧库
+建表。SM-025 在 291 项基础上新增 18 项，原有测试未删减或弱化：usage 两种命名/
+cached 别名规范化、total 推导与不一致重算、畸形 usage 降级
+unavailable 不记零、成本公式与每百万/每千单位换算、多模型
+不同价、未知成本 None、价格配置校验与混币拒绝、成本上限
+网络前拒绝与实际结算/快照、价格未知 fail-closed 与 Mock 豁免、
+未知 usage 保留预留、Provider 错误成本未知、每日上限单进程
+账本跨运行共享、并发成本预留只一通过。SM-024 新增：预算策略默认/
+环境/校验、逻辑/修复/Token/尝试/总时限拒绝均发生在网络前、
+Token 预留与实际结算、未知 usage 不记零、超时 outcome_unknown
+不释放、不可用释放、运行隔离与共享、双线程并发预留只一通过、
+max_output_tokens 实际下发 Provider 请求、抽取修复标记与预算
+耗尽确定性回退、Pareto 解释预算耗尽模板回退。成本核算、传输
+重试治理、审计表为后续 3D-B 子阶段，本阶段未实施。SM-023 新增：
+限流器过期 key 周期清扫（活跃 key 不受影响、churn 有界）、
+同幂等键同内容双线程并发双成功且结果一致、同一幂等键不同
+内容双线程并发一成功一 409（文件型 SQLite、独立连接、屏障
+同步，两者均只消耗一轮、只一条幂等记录）。
+SM-022 新增覆盖：128bit 会话 code、幂等重放不耗轮/同键异内容
+409/终态重放首次结果、actor 不一致 404、过期 410、version 递增、
+文件型 SQLite 双线程真并发一胜一 409、旧 schema 迁移保留数据与
+重复 init、滑动窗口限流、API 幂等/409/429。Mock/Null 测试，
+真实模型未调用。
 
 重点覆盖：多级展开手算（报废率/单位 kg）、线性缩放、负数量拒绝、
 环检测阻止计算、单位不一致拒绝、MRP 净需求与电芯净缺口手算、

@@ -198,6 +198,31 @@ class PlanAction(Base):
     plan: Mapped[Plan] = relationship()
 
 
+class PlanGenerationRecord(Base):
+    """Idempotency record for one plan-generation intent (stage D-2).
+
+    One row per caller-supplied key: replaying the same key with the
+    same scope/order/creator returns the originally generated plan ids
+    instead of stacking duplicate drafts. Reusing the key for a
+    different scope/order/creator is rejected. The unique key is the
+    backend guard; frontend busy state alone is never relied on.
+    """
+    __tablename__ = "plan_generation_records"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True)
+    scope: Mapped[str] = mapped_column(String(128))  # order:<code>|exception:<code>
+    order_id: Mapped[int] = mapped_column(ForeignKey("production_orders.id"))
+    created_by: Mapped[str] = mapped_column(String(64), default="planner")
+    # Bound request parameter (D-2 fix): -1 = explicitly none for new
+    # records; NULL = legacy record written before this column, where
+    # the scope string is the binding that was recorded.
+    exception_case_id: Mapped[int | None] = mapped_column(
+        Integer, nullable=True)
+    plan_ids: Mapped[str] = mapped_column(String(2048), default="[]")  # JSON list
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime, default=lambda: dt.datetime.now(dt.timezone.utc))
+
+
 class ExecutionRecord(Base):
     """Idempotency + compensation record for execute / rollback.
 
@@ -211,6 +236,13 @@ class ExecutionRecord(Base):
     kind: Mapped[str] = mapped_column(String(16))  # execute | rollback
     idempotency_key: Mapped[str] = mapped_column(String(128), unique=True)
     actor: Mapped[str] = mapped_column(String(64), default="system")
+    # Request fingerprint binding (D-2 fix): sha256 over kind, plan_id,
+    # expected version, actor and business-affecting parameters.
+    # NULL on legacy records; those replay only for the recorded actor.
+    request_fingerprint: Mapped[str | None] = mapped_column(
+        String(64), nullable=True)
+    plan_version: Mapped[int | None] = mapped_column(
+        Integer, nullable=True)
     snapshot: Mapped[str] = mapped_column(String(8192), default="{}")
     result: Mapped[str] = mapped_column(String(8192), default="{}")
     created_at: Mapped[dt.datetime] = mapped_column(
@@ -311,6 +343,12 @@ class AgentRun(Base):
         DateTime, default=lambda: dt.datetime.now(dt.timezone.utc))
     finished_at: Mapped[dt.datetime | None] = mapped_column(
         DateTime, nullable=True)
+    network_sent_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime, nullable=True)
+    recovery_reason: Mapped[str | None] = mapped_column(
+        String(64), nullable=True)
+    recovered_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime, nullable=True)
 
 
 class AgentToolCall(Base):
@@ -361,8 +399,113 @@ class ClarificationSession(Base):
     provider: Mapped[str] = mapped_column(String(64), default="null")
     model: Mapped[str] = mapped_column(String(128), default="")
     prompt_version: Mapped[str] = mapped_column(String(64), default="")
+    # Stage 3D-A session safety. version: optimistic-lock counter,
+    # incremented by conditional UPDATE only. actor: ownership
+    # consistency label (NOT authentication; no login system exists).
+    version: Mapped[int] = mapped_column(Integer, default=0)
+    actor: Mapped[str] = mapped_column(String(64), default="")
+    expires_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime, nullable=True, default=None)
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime, default=lambda: dt.datetime.now(dt.timezone.utc))
     updated_at: Mapped[dt.datetime] = mapped_column(
         DateTime, default=lambda: dt.datetime.now(dt.timezone.utc),
         onupdate=lambda: dt.datetime.now(dt.timezone.utc))
+
+
+class ClarificationIdempotency(Base):
+    """Idempotency record for clarification answers (stage 3D-A).
+
+    Key is unique per session and bound to the request content hash:
+    same key + same content replays the first result without
+    consuming a round (including after the session reaches a
+    terminal state); same key + different content is a 409.
+    The record is inserted in the same transaction as the session
+    conditional update, so both commit or neither does.
+    """
+    __tablename__ = "clarification_idempotency"
+    __table_args__ = (UniqueConstraint(
+        "session_code", "idempotency_key",
+        name="uq_clarification_idempotency"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    session_code: Mapped[str] = mapped_column(String(48), index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    content_hash: Mapped[str] = mapped_column(String(128))
+    result_json: Mapped[str] = mapped_column(String(32768), default="{}")
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime, default=lambda: dt.datetime.now(dt.timezone.utc))
+
+
+class LLMCallRecord(Base):
+    """Persistent per-transport-attempt LLM audit record (3D-B audit).
+
+    One row per transport attempt under a logical call, linked by
+    runtime_run_id / logical_call_id / operation. A row is inserted
+    in ``reserved`` state BEFORE the network call (fail-closed: if
+    the audit write fails, no model call is issued), then updated
+    with settlement. Reserved rows also serve as the persistent
+    daily-cost ledger: daily caps sum reserved/settled amounts from
+    this table, so they survive restarts and are shared across
+    processes using the same database. No API key, prompt, raw user
+    text or model response is ever stored here. Unknown cost stays
+    NULL, never zero.
+    """
+    __tablename__ = "llm_call_records"
+    __table_args__ = (UniqueConstraint(
+        "logical_call_id", "attempt_no",
+        name="uq_llm_call_attempt"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    runtime_run_id: Mapped[str] = mapped_column(String(64), index=True)
+    logical_call_id: Mapped[str] = mapped_column(String(64), index=True)
+    attempt_no: Mapped[int] = mapped_column(Integer, default=1)
+    operation: Mapped[str] = mapped_column(String(64), default="")
+    repair: Mapped[bool] = mapped_column(Boolean, default=False)
+    provider: Mapped[str] = mapped_column(String(64), default="")
+    model: Mapped[str] = mapped_column(String(128), default="")
+    # reserved|success|error|rejected|released|unknown
+    status: Mapped[str] = mapped_column(String(24), default="reserved",
+                                       index=True)
+    network_sent: Mapped[bool] = mapped_column(Boolean, default=False)
+    reserved_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    estimated_input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    settled_tokens: Mapped[int | None] = mapped_column(
+        Integer, nullable=True)
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cached_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    usage_source: Mapped[str] = mapped_column(
+        String(24), default="unavailable")
+    usage_available: Mapped[bool] = mapped_column(Boolean, default=False)
+    usage_inconsistent: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Decimal amounts as strings; NULL = unknown, never zero-filled.
+    reserved_cost: Mapped[str | None] = mapped_column(
+        String(64), nullable=True)
+    estimated_cost: Mapped[str | None] = mapped_column(
+        String(64), nullable=True)
+    currency: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    pricing_version: Mapped[str | None] = mapped_column(
+        String(64), nullable=True)
+    price_snapshot_json: Mapped[str] = mapped_column(
+        String(2048), default="null")
+    cost_complete: Mapped[bool] = mapped_column(Boolean, default=False)
+    cost_estimated: Mapped[bool] = mapped_column(Boolean, default=False)
+    cached_pricing: Mapped[str | None] = mapped_column(
+        String(32), nullable=True)
+    cost_exempt: Mapped[bool] = mapped_column(Boolean, default=False)
+    outcome_unknown: Mapped[bool] = mapped_column(Boolean, default=False)
+    error_code: Mapped[str | None] = mapped_column(
+        String(64), nullable=True)
+    rejection_reason: Mapped[str | None] = mapped_column(
+        String(64), nullable=True)
+    duration_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    day_utc: Mapped[str] = mapped_column(String(10), default="", index=True)
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime, default=lambda: dt.datetime.now(dt.timezone.utc))
+    finished_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime, nullable=True)
+    network_sent_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime, nullable=True)
+    recovery_reason: Mapped[str | None] = mapped_column(
+        String(64), nullable=True)
+    recovered_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime, nullable=True)

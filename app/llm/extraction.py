@@ -50,7 +50,10 @@ def extract_exception(session: Session, text: str, *,
                       known_context: dict | None = None) -> dict:
     if not text or not text.strip():
         raise ValueError("异常描述不能为空")
-    provider = provider or provider_from_env()
+    if provider is None:
+        from sqlalchemy.orm import sessionmaker
+        provider = provider_from_env(session_factory=sessionmaker(
+            bind=session.get_bind(), expire_on_commit=False))
     if not getattr(provider, "available", False):
         return _fallback(text=text, known_context=known_context,
                          provider=provider,
@@ -63,14 +66,20 @@ def extract_exception(session: Session, text: str, *,
     result = None
     slots = None
     # One schema-repair retry; provider/network errors fall back at once
-    # (provider itself owns bounded transport retries).
+    # (provider is single-transport; retry governance is separate).
     for attempt in range(2):
         messages = extraction_messages(
             text, catalog, known_context, repair_error=repair_error)
         try:
+            # Schema repair is a new logical call; mark it so the
+            # budget framework counts it separately (bare providers
+            # without the flag keep the original signature).
+            repair_kw = ({"repair": attempt > 0}
+                         if getattr(provider, "supports_repair_flag",
+                                    False) else {})
             result = provider.complete_structured(
                 task="extract_exception", messages=messages,
-                schema_name="ExtractedSlots")
+                schema_name="ExtractedSlots", **repair_kw)
             slots = ExtractedSlots(**result.payload)
             break
         except ValidationError as exc:

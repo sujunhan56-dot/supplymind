@@ -19,9 +19,12 @@ Guarantees:
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
+import time
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from .engine import EPS
@@ -49,6 +52,10 @@ class ConflictError(WorkflowError):
     """Optimistic-concurrency version mismatch (HTTP 409)."""
 
 
+class _VersionMismatch(ConflictError):
+    """Deterministic expected-version mismatch (not a same-key race)."""
+
+
 def _audit(session: Session, actor: str, action: str, plan: Plan, detail: str):
     session.add(AuditLog(actor=actor, action=action, entity=f"plan:{plan.code}",
                          detail=detail[:1024]))
@@ -68,7 +75,7 @@ def _transition(session: Session, plan: Plan, verb: str, actor: str,
         raise WorkflowError(
             f"状态不允许 {verb}: 当前 {plan.status}，需要 {src}")
     if expected_version is not None and expected_version != plan.version:
-        raise ConflictError(
+        raise _VersionMismatch(
             f"版本冲突: 期望 {expected_version}，当前 {plan.version}，请刷新后重试")
     result = session.execute(
         update(Plan).where(Plan.id == plan.id, Plan.version == plan.version,
@@ -192,35 +199,142 @@ def approve_plan(session: Session, plan_id: int, actor: str,
 def reject_plan(session: Session, plan_id: int, actor: str, reason: str = "",
                 expected_version: int | None = None) -> Plan:
     plan = _get_plan(session, plan_id)
+    reason = (reason or "").strip()
+    if not reason:
+        raise WorkflowError("驳回原因不能为空，请填写驳回原因")
     _transition(session, plan, "reject", actor, expected_version)
-    _audit(session, actor, "reject_reason", plan, reason or "未填写原因")
+    _audit(session, actor, "reject_reason", plan, reason)
     session.commit()
     return plan
 
 
+def _request_fingerprint(kind: str, plan_id: int, actor: str,
+                         expected_version: int | None) -> str:
+    """Bind an idempotency key to the exact request that created it.
+
+    Covers operation kind, plan, expected plan version, actor, and
+    every business-affecting request parameter (execute/rollback take
+    no others). Same key + different fingerprint is a 409, never a
+    replay, so one actor cannot obtain another actor's result.
+    """
+    payload = {"kind": kind, "plan_id": plan_id, "actor": actor,
+               "version": expected_version,
+               "params": {"expected_version": expected_version}}
+    return hashlib.sha256(json.dumps(
+        payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _validate_record(record: ExecutionRecord, plan_id: int, kind: str,
+                     actor: str,
+                     expected_version: int | None) -> ExecutionRecord:
+    if record.plan_id != plan_id or record.kind != kind:
+        raise ConflictError("幂等键已被其他操作使用")
+    if record.request_fingerprint is not None:
+        if record.request_fingerprint != _request_fingerprint(
+                kind, plan_id, actor, expected_version):
+            raise ConflictError(
+                "幂等键已被其他操作使用: 请求参数与原请求不一致")
+    elif record.actor != actor:
+        # Legacy record (pre-fingerprint): the recorded actor is the
+        # binding that exists; never replay to a different actor.
+        raise ConflictError(
+            "幂等键已被其他操作使用: 请求参数与原请求不一致")
+    return record
+
+
 def _existing_record(session: Session, key: str, plan_id: int,
-                     kind: str) -> ExecutionRecord | None:
+                     kind: str, actor: str,
+                     expected_version: int | None) -> ExecutionRecord | None:
     record = session.scalar(select(ExecutionRecord).where(
         ExecutionRecord.idempotency_key == key))
     if record is None:
         return None
-    if record.plan_id != plan_id or record.kind != kind:
-        raise WorkflowError("幂等键已被其他操作使用")
-    return record
+    return _validate_record(record, plan_id, kind, actor, expected_version)
 
 
-def execute_plan(session: Session, plan_id: int, actor: str,
+def _replay_result(session: Session, record: ExecutionRecord,
+                   plan_id: int, kind: str) -> dict:
+    session.expire_all()
+    current = session.get(Plan, plan_id)
+    fallback = "EXECUTED" if kind == "execute" else "ROLLED_BACK"
+    return {"plan_id": plan_id,
+            "status": current.status if current else fallback,
+            "idempotent_replay": True, **json.loads(record.result)}
+
+
+# Bounded visibility wait after a concurrency conflict: the winner's
+# record commits in the same transaction as its business change, but
+# isolation/visibility timing means it may not be readable in the
+# instant the loser sees the unique-key or version conflict. Poll
+# briefly instead of assuming immediate visibility; never re-execute.
+_REPLAY_POLL_ATTEMPTS = 20
+_REPLAY_POLL_INTERVAL_S = 0.05
+
+
+def _await_record(session: Session, key: str, plan_id: int, kind: str,
+                  actor: str, expected_version: int | None,
+                  attempts: int) -> ExecutionRecord | None:
+    for attempt in range(attempts):
+        session.rollback()
+        session.expire_all()
+        record = session.scalar(select(ExecutionRecord).where(
+            ExecutionRecord.idempotency_key == key))
+        if record is not None:
+            return _validate_record(record, plan_id, kind, actor,
+                                    expected_version)
+        if attempt + 1 < attempts:
+            time.sleep(_REPLAY_POLL_INTERVAL_S)
+    return None
+
+
+def _run_idempotent(session: Session, plan_id: int, actor: str,
+                    idempotency_key: str,
+                    expected_version: int | None, kind: str, once) -> dict:
+    """Run execute/rollback once; on a same-key concurrency conflict,
+    roll back and replay the winner's persisted result.
+
+    The database unique key + conditional version update guarantee
+    the business change happens once. The loser must still receive
+    the same result as the winner (not a bare 409), so conflicts
+    re-check for the winner's record with a bounded visibility wait.
+    If no record appears but the plan already reached the target
+    state, the original operation is reported as still processing
+    (409, retry with the same key) rather than re-executed.
+    """
+    try:
+        return once(session, plan_id, actor, idempotency_key,
+                    expected_version)
+    except (WorkflowError, IntegrityError, OperationalError) as exc:
+        session.rollback()
+        concurrency = isinstance(
+            exc, (IntegrityError, OperationalError)) or (
+            isinstance(exc, ConflictError)
+            and not isinstance(exc, _VersionMismatch))
+        record = _await_record(
+            session, idempotency_key, plan_id, kind, actor,
+            expected_version,
+            attempts=_REPLAY_POLL_ATTEMPTS if concurrency else 1)
+        if record is not None:
+            return _replay_result(session, record, plan_id, kind)
+        if concurrency:
+            session.expire_all()
+            plan = session.get(Plan, plan_id)
+            if plan is not None and plan.status == TRANSITIONS[kind][1]:
+                raise ConflictError(
+                    "相同幂等键的操作处理中，请稍后以相同幂等键重试") from exc
+        raise
+
+
+def _execute_once(session: Session, plan_id: int, actor: str,
                  idempotency_key: str,
                  expected_version: int | None = None) -> dict:
     """Apply an APPROVED plan in one transaction. Idempotent by key."""
     if not idempotency_key:
         raise WorkflowError("执行必须提供幂等键")
-    existing = _existing_record(session, idempotency_key, plan_id, "execute")
+    existing = _existing_record(session, idempotency_key, plan_id,
+                                "execute", actor, expected_version)
     if existing is not None:
-        current = session.get(Plan, plan_id)
-        return {"plan_id": plan_id,
-                "status": current.status if current else "EXECUTED",
-                "idempotent_replay": True, **json.loads(existing.result)}
+        return _replay_result(session, existing, plan_id, "execute")
     plan = _get_plan(session, plan_id)
     if plan.status != "APPROVED":
         raise WorkflowError(f"未审批方案不得执行: 当前状态 {plan.status}")
@@ -273,7 +387,11 @@ def execute_plan(session: Session, plan_id: int, actor: str,
                   "producible_after": plan.producible_after}
         session.add(ExecutionRecord(
             plan_id=plan.id, kind="execute", idempotency_key=idempotency_key,
-            actor=actor, snapshot=json.dumps(snapshot, ensure_ascii=False),
+            actor=actor,
+            request_fingerprint=_request_fingerprint(
+                "execute", plan.id, actor, expected_version),
+            plan_version=expected_version,
+            snapshot=json.dumps(snapshot, ensure_ascii=False),
             result=json.dumps(result, ensure_ascii=False)))
         session.commit()
     except Exception:
@@ -283,18 +401,16 @@ def execute_plan(session: Session, plan_id: int, actor: str,
             "idempotent_replay": False, **result}
 
 
-def rollback_plan(session: Session, plan_id: int, actor: str,
+def _rollback_once(session: Session, plan_id: int, actor: str,
                   idempotency_key: str,
                   expected_version: int | None = None) -> dict:
     """Checked compensation of an EXECUTED plan. Idempotent by key."""
     if not idempotency_key:
         raise WorkflowError("回滚必须提供幂等键")
-    existing = _existing_record(session, idempotency_key, plan_id, "rollback")
+    existing = _existing_record(session, idempotency_key, plan_id,
+                                "rollback", actor, expected_version)
     if existing is not None:
-        current = session.get(Plan, plan_id)
-        return {"plan_id": plan_id,
-                "status": current.status if current else "ROLLED_BACK",
-                "idempotent_replay": True, **json.loads(existing.result)}
+        return _replay_result(session, existing, plan_id, "rollback")
     plan = _get_plan(session, plan_id)
     if plan.status != "EXECUTED":
         raise WorkflowError(f"只有已执行方案可回滚: 当前状态 {plan.status}")
@@ -355,7 +471,11 @@ def rollback_plan(session: Session, plan_id: int, actor: str,
         result = {"rolled_back_actions": len(snapshot["actions"])}
         session.add(ExecutionRecord(
             plan_id=plan.id, kind="rollback", idempotency_key=idempotency_key,
-            actor=actor, snapshot=json.dumps(snapshot, ensure_ascii=False),
+            actor=actor,
+            request_fingerprint=_request_fingerprint(
+                "rollback", plan.id, actor, expected_version),
+            plan_version=expected_version,
+            snapshot=json.dumps(snapshot, ensure_ascii=False),
             result=json.dumps(result, ensure_ascii=False)))
         session.commit()
     except Exception:
@@ -363,3 +483,25 @@ def rollback_plan(session: Session, plan_id: int, actor: str,
         raise
     return {"plan_id": plan.id, "status": plan.status,
             "idempotent_replay": False, **result}
+
+
+def execute_plan(session: Session, plan_id: int, actor: str,
+                 idempotency_key: str,
+                 expected_version: int | None = None) -> dict:
+    """Apply an APPROVED plan in one transaction. Idempotent by key:
+    concurrent duplicates replay the winner's persisted result."""
+    if not idempotency_key:
+        raise WorkflowError("执行必须提供幂等键")
+    return _run_idempotent(session, plan_id, actor, idempotency_key,
+                           expected_version, "execute", _execute_once)
+
+
+def rollback_plan(session: Session, plan_id: int, actor: str,
+                  idempotency_key: str,
+                  expected_version: int | None = None) -> dict:
+    """Checked compensation of an EXECUTED plan. Idempotent by key:
+    concurrent duplicates replay the winner's persisted result."""
+    if not idempotency_key:
+        raise WorkflowError("回滚必须提供幂等键")
+    return _run_idempotent(session, plan_id, actor, idempotency_key,
+                           expected_version, "rollback", _rollback_once)

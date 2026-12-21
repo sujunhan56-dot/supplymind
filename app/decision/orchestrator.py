@@ -168,7 +168,7 @@ def _llm_probe_suggestion(case, context, rt: ToolRuntime, provider,
 
 
 def _pareto_explanation(case, rt: ToolRuntime, provider, candidates,
-                        optimizer_mode: str):
+                        optimizer_mode: str, session=None):
     """Generate/record a read-only explanation, or explain why not.
 
     Only genuine Pareto candidates are labelled as such. Optimiser
@@ -194,6 +194,10 @@ def _pareto_explanation(case, rt: ToolRuntime, provider, candidates,
         rt.record(spec, payload, input_hash, output, "rejected", reason,
                   (time.monotonic() - started) * 1000, "")
         return None, reason
+    if provider is None and session is not None:
+        from sqlalchemy.orm import sessionmaker
+        provider = provider_from_env(session_factory=sessionmaker(
+            bind=session.get_bind(), expire_on_commit=False))
     explanation = explain_pareto_candidates(
         candidates, provider=provider or provider_from_env(),
         untrusted_context=case.description or "")
@@ -331,7 +335,8 @@ def _execute(session, case, context, playbook, rt: ToolRuntime,
     pareto_explanation_reason = None
     if use_llm_explanation:
         pareto_explanation, pareto_explanation_reason = _pareto_explanation(
-            case, rt, llm_provider, candidates, gen.get("mode", "legacy"))
+            case, rt, llm_provider, candidates, gen.get("mode", "legacy"),
+            session=session)
     best = candidates[0] if candidates else None
     plan_codes = []
     if persist_drafts and candidates:

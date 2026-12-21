@@ -1,5 +1,490 @@
 # 开发日志
 
+## 2026-12-21 产品阶段 D-4 最终回归与交付文档(499 passed，未推)
+- 新增 tests/test_stage_d4_closed_loop.py 2 项:完整闭环
+  API 回归(异常上报幂等→影响→Pareto 决策时间线→方案
+  生成同键重放同批→比较字段→校验/提交→职责分离→批准
+  →执行库存变化/重放无-op/异 actor 409→审计→回滚精确
+  恢复/重放)与驳回空/空白原因 422、回草稿非终态。
+  边界含未批准执行、非法回滚、版本冲突 409。
+- 全套 499 passed(原 497 保留)、0 failed、0 skipped、
+  覆盖率 92%。
+- 部署验证:新鲜库实际启动 /health 正常;旧库副本迁移
+  自动建 plan_generation_records、原数据行数不变;
+  坏数据库路径启动明确报错;密钥仅环境变量、.env/*.db
+  已忽略。Docker 本环境无命令未实测;未推送故远程 CI
+  未运行本地 499(远程 #8 259 不混算)。
+- 视觉证据:本环境 Chromium 被 Hatch 策略拦截,阶段 C/D
+  四分辨率四页面加弹窗截图未取得,不以 A/B 旧图冒充;
+  截图脚本与待补清单在 proactivity/supplymind-stageD4-20261221/。
+- README 更新 V1.0 候选状态、定位、闭环、技术栈、环境
+  变量、测试与已验证/未验证边界。
+
+## 2026-12-21 产品阶段 D-3 交互完整性与业务反馈(497 passed，未推)
+- 错误统一中文化:formatApiError 处理 422(定位到具体
+  字段并翻译校验原因)/403 无权限/409 状态冲突提示
+  刷新/404/410/429/5xx 与网络失败,5xx 与网络明确
+  操作未确认成功,不再把原始 detail 或状态码抛给用户。
+- 区域级加载:render 显示加载条并 aria-busy,失败保留
+  当前可读内容;刷新失败保留旧数据且不显示假成功,
+  成功提示只在加载与渲染都完成后出现;首屏失败给
+  重新加载入口。按钮 busy 沿用 D-2 withBusy。
+- 空态下一步:无方案去订单生成、无待处理异常去异常
+  管理、无待办等均给入口链接,不再只有暂无数据。
+- 表单校验:上报物料/工厂必填、预计影响日期不早于
+  业务日期、情况说明必填,BOM 数量大于 0,关闭原因
+  必填;错误字段红框聚焦,后端仍为最终校验。BOM
+  展开失败保留上次结果。
+- 权限预判:审批人与创建人相同时批准按钮提前禁用并
+  说明职责分离,关闭异常非经理禁用说明;后端授权
+  逻辑未弱化。
+- 死代码清理:删除不存在的 REJECTED 状态映射(驳回
+  回草稿),审计页不再展示幂等键原文,只显示已记录,
+  审计信息仍完整落库。操作人显示姓名角色。
+- 规划假设来源:方案页标注成本/交期/风险参数来自
+  planning-assumptions-v1 合成估算,不是真实报价或
+  发生概率,采购单价取真实采购价;决策延期 14 天
+  标注为规划假设非供应商承诺。
+- 新增 tests/test_stage_d3_interaction.py 8 项。全套
+  497 passed(原 489 保留 + 新增 8)、0 failed、
+  0 skipped、覆盖率 92%。未改状态机、审批执行回滚
+  语义、MRP/BOM/OR-Tools、3B 治理与 D-1/D-2 机制;
+  未进 D-4。独立提交，未推送，停等验收。
+
+## 2026-12-21 产品阶段 D-2 幂等边界修复(489 passed，未推)
+- 修复一冲突回查重放:执行/回滚并发同键时唯一键+版本
+  条件更新保证副作用只发生一次,输家回滚后有界轮询
+  (20x50ms)回查赢家幂等记录并重放持久化结果,不再
+  只得 409;不假设冲突后记录立即可读,不捕获冲突后
+  重执行业务。记录未出现但方案已达目标态时返回明确
+  处理中 409(同键重试),确定性版本冲突不轮询。
+- 修复二指纹绑定:execution_records 新增
+  request_fingerprint/plan_version,指纹含操作类型、
+  plan_id、version、actor 与业务参数摘要;同键异
+  actor/异参数 409 且不泄露原结果,重放不绕权限。
+  旧记录指纹为空时仅原 actor 可重放。方案生成记录
+  新增 exception_case_id 绑定(-1=明确无,空=旧记录
+  靠 scope 绑定)。旧库迁移实测:删列模拟旧库后
+  init_db 补列、数据与库存不变、旧记录可重放。
+- 新增 tests/test_stage_d2_idempotency_fix.py 10 项:
+  2/8 线程与双进程并发执行、8 线程并发回滚(副作用
+  一次、全员同结果)、异 actor/异版本拒绝、生成绑定
+  exception_case_id、API 409 不泄露、旧库迁移、事务
+  中断零残留同键重试、处理中响应。两处既有重放测试
+  改为携带原参数(指纹语义)。全套 489 passed(原
+  479 保留 + 新增 10)、0 failed、0 skipped、覆盖率
+  92%。SQLite 线程/双进程实测;PostgreSQL 并发未
+  验证。未改 MRP/BOM/OR-Tools、状态机、审批执行
+  回滚语义与 3B 治理;未进 D-3。独立提交，未推送，
+  停等验收。
+
+## 2026-12-21 产品阶段 D-2 防重复提交与后端幂等(479 passed，未推)
+- 三层区分:前端 busy(withBusy 同 key 在途忽略重复触发、
+  禁用同 data-busy 按钮并显示处理中)只是第一层;后端幂等
+  与版本校验兜底,不以按钮禁用宣称解决重复提交。
+- 执行/回滚幂等键改稳定键 ui-{action}-plan{id}-v{version}:
+  区分操作类型、方案 ID 与版本,双击/重试/响应丢失重发
+  命中后端 ExecutionRecord 重放不重复改库存;执行键不能
+  冒充回滚键(后端拒绝)。校验/提交/批准/驳回靠
+  expected_version 乐观锁+状态机,重复提交不重复生效。
+- 方案生成后端保护(原无):新增 plan_generation_records
+  表与 generate_and_persist_idempotent,生成记录与草稿
+  同事务提交,唯一键防并发重复(竞态输家回滚草稿重放
+  赢家批次);同键同 scope/订单/创建人重放原批次并提示
+  未重复生成,同键异 scope/创建人拒绝 422,新键为有意
+  新批次。订单与异常两条生成路径均接入;决策运行沿用
+  既有 AgentRun 幂等键。前端生成/决策用 intentKey:
+  一次意图一键,成功清除、失败保留同键重试。
+- 上报沿用 reportKey 后端幂等;异常分析/转换/关闭、
+  刷新接入 busy。旧库副本实测新表自动创建、数据不变。
+- 新增 tests/test_stage_d2_idempotency.py 7 项。全套
+  479 passed(原 472 + 新增 7)、0 failed、0 skipped、
+  覆盖率 92%。接口实测连发两次生成只落一批 5 套。
+  未改 MRP/BOM/优化算法、审批执行回滚语义与 3B 治理;
+  D-3 未做。独立提交，未推送，停等验收。
+
+## 2026-12-21 产品阶段 D-1 高风险确认弹窗(472 passed，未推)
+- 批准/驳回/执行/回滚/关闭异常/异常转已解决与回退类转换
+  统一确认弹窗:对象、创建人、操作人、状态版本与语义说明;
+  执行/回滚展示 plan_to_dict 新增 impact_summary,按当前
+  库存/采购 ETA/订单数量实时计算执行与回滚影响,打开弹窗前
+  重新拉取方案,提交仍带 expected_version 后端校验。
+- 弹窗键盘:打开焦点落取消(驳回落原因框),Esc/点遮罩/取消
+  不发请求,Tab 焦点圈定,关闭恢复原焦点。
+- 驳回原因前后端必填:空/纯空白前端拦截、后端 422;原因
+  写入审计 reject_reason 并在方案历史与草稿行可见;文案明示
+  驳回回草稿可修改重提,非终态。批准弹窗展示创建人,同人
+  时禁用确认并提示职责分离,后端校验保留。关闭按钮非经理
+  禁用并标注,后端 403 保留。
+- 新增 tests/test_stage_d1_confirm.py 7 项。全套 472 passed
+  (原 465 + 新增 7)、0 failed、0 skipped、覆盖率 92%。
+  未改 MRP/BOM/优化算法、审批执行回滚语义与 3B 治理;
+  D-2 防重复/幂等未做。独立提交，未推送，停等验收。
+
+## 2026-12-21 产品阶段 C AI 融入业务流程（465 passed，未推）
+- 三目标限定交付，不做聊天机器人，确定性计算仍为核心，
+  未改 3B 治理、MRP/BOM、优化算法与审批执行回滚语义。
+- 自然语言异常录入：上报表单新增一句话描述，调用既有
+  /llm/extract-exception 只抽取字段回填确认表单，缺失与
+  未校验字段显式提示；抽取不创建异常不改业务数据，用户
+  核对修改并点确认提交后才走既有 POST /exceptions。
+  无 Key 时明确确定性回退手动填写，不伪造抽取结果。
+- Pareto 方案解释：决策面板三栏区分确定性计算数字、
+  planning-assumptions-v1 规划假设与模型/模板解释；
+  解释经既有 /decision-runs/{code}/pareto-explanation
+  生成，候选只取服务端持久化运行，数字服务端渲染。
+- 决策过程可读化：新增 app/decision/timeline.py 纯展示
+  转换，run_to_dict 输出 timeline，逐步说明做了什么、
+  依据、结果，并标注确定性计算/模型辅助/写入草稿；
+  原始 JSON Trace 折叠保留供审计核查。
+- 新增 tests/test_stage_c_product.py 5 项：抽取草稿不落
+  业务记录、确认后才创建、时间线业务语言与类型标注、
+  Pareto 运行时间线与模板解释口径、前端三入口。
+- 全套 465 passed（原 460 + 新增 5）、0 failed、
+  0 skipped、覆盖率 92%。真实服务实测抽取回退与
+  Pareto 决策运行时间线 10 步；本机浏览器截图被环境
+  策略拦截未验证，JS 语法检查通过。独立提交，未推送，
+  停等验收。
+
+## 2026-12-21 阶段 A/B 收尾核查（460 passed，未推）
+- 旧库兼容：agent_runs 缺 network_sent_at/recovery_reason/
+  recovered_at 三列（2390092 误加到 AgentRun 模型，迁移清单
+  只覆盖 llm_call_records），致异常详情、决策运行列表/详情
+  500。init_db 迁移清单补 agent_runs，并通用派生所有表缺失
+  的可空/带默认列，防未来模型改动再漏。旧库副本实测升级：
+  三列补齐、各表行数不变、上述接口恢复 200，不删库不清数据。
+- 新增 tests/test_db_migration_old.py 2 项：旧 schema 剥列后
+  升级恢复且数据完整、重复 init 幂等；全部模型列可迁移性。
+- 视觉证据：1920x1080/1440x900/1366x768/390px 四尺寸 x
+  工作台/异常详情/方案比较/审批中心 16 张浏览器截图（真实
+  API 数据），无页面横向溢出，390px 导航与表格容器内横滚，
+  focus-visible 焦点环存在。截图在
+  proactivity/supplymind-stageAB-closeout-20261221/。
+- 全套 460 passed（原 458 + 新增 2）、0 failed、0 skipped、
+  覆盖率 92%。独立提交，未推送，停等验收，不进阶段 C。
+
+## 2026-12-21 产品阶段 B 信息架构与导航上下文（458 passed，未推）
+- 导航九模块分组：总览、计划与物料、异常处置、记录，
+  路由与名称不变。每页面包屑、职责说明与下一步提示，
+  详情页带对象编号。
+- 工作台去重：异常按风险仅前 5 项、交付风险前 5 单、
+  采购仅交付风险，均链到对应模块全量页；KPI 与待办保留。
+- 处置方案页为全部方案生成比较并加状态筛选；审批中心
+  只保留待审批与待执行队列，已执行不再重复列出，
+  两页互链说明分工。
+- 异常详情加当前阶段与下一步条、概览/影响/决策/方案/
+  历史锚点导航。不改后端接口、算法、状态机与治理机制。
+- 截图核查工作台、异常列表与详情、方案、审批及 390px。
+  本地旧 supplymind.db 缺 agent_runs 新列致详情 500，
+  新鲜库验证正常，旧库迁移为已知限制未在本阶段处理。
+- 全套 458 passed、0 failed、0 skipped、覆盖率 92%。
+  独立提交，未推送，停等验收，不进阶段 C。
+
+## 2026-12-21 产品阶段 A 视觉规范与全局基础组件（458 passed，未推）
+- app/static/index.html 建立设计变量：深色侧栏、浅色工作区、
+  工业蓝交互色；状态色语义红严重/黄待处理/绿完成/蓝进行中/
+  灰终态；间距 4/8/12/16/24，字号 12/13/15/20/28，圆角
+  8/5，统一阴影与焦点环。按钮/表单/表格/状态标签/KPI/
+  面板/步骤/反馈区全部引用变量，数字右对齐等宽，键盘
+  focus-visible，悬停/禁用态统一。异常状态色映射修正：
+  待处理黄、分析中蓝。不改导航关系、业务流程、后端接口、
+  算法与治理机制，不引新依赖。
+- 四分辨率 1920x1080/1440x900/1366x768/390px 改造前后
+  截图核查：桌面信息密度与层级清晰，390px 导航横滚、
+  KPI 双列、顶栏换行，无严重挤压错乱；表格窄屏横滚为
+  阶段 D 处理项。
+- 全套 458 passed、0 failed、0 skipped、覆盖率 92%，
+  原测试全保留。独立提交，未推送，停等验收，不进阶段 B。
+
+## 2026-12-21 3B-F 四条业务路径最终回归（458 passed，未推）
+- 新增 tests/test_llm_paths_3bf.py：extraction
+  (extract_exception)、clarification (start_clarification
+  extraction+question)、suggestion (run_decision
+  _llm_probe_suggestion)、explanation
+  (explain_pareto_candidates) 四路径 x 12 场景参数化 48 项，
+  真实业务入口 + governed MockProvider + Fake Clock/sleep +
+  文件型 SQLite 审计 sink。场景：正常成功、503 重试成功、
+  429 rate_limited 有界重试且 Retry-After 不截短、429
+  exhausted 不重试、400 不重试、timeout unknown 预留保留、
+  预算不足网络前拒绝 (attempt_no=0 rejected/token_limit)、
+  deadline 耗尽阻止发送 (total_timeout)、迟到成功结算但
+  不交业务、审计结算失败停重试 (reserved+network_sent)、
+  多内部调用共享 deadline (timeout 15->5)、Schema Repair
+  不重置期限 (15->2, repair 标记)。suggestion 路径无
+  schema-repair 循环为既有设计：非法建议确定性回退、
+  单次传输，如实断言不伪造 repair。
+- 每场景断言传输次数=审计行、逐 attempt 状态/结算、
+  network_sent、确定性回退 (llm_used/adopted=False)。
+  未改任何业务/治理代码，无缺陷需修。
+- 全套 458 passed、0 failed、0 skipped、覆盖率 92%，
+  原 410 保留。独立提交，未推送，停等最终验收，
+  不进 3B-G。真实 LLM/PostgreSQL 并发/Docker 未验证。
+
+## 2026-12-21 3B-E 60秒总期限闭环（410 passed，未推）
+- 复用 RuntimeBudget 单一起点：同一 provider/budget 内 transport
+  retry、schema repair（新 logical call）、clarification
+  extraction+question、decision suggestion+explanation 共用
+  deadline，不重置；独立 provider_from_env 为独立业务操作。
+- 每 attempt 发送前（含 mark_network_sent 后）复检 remaining，
+  timeout_s 精确 min(request_timeout_s, remaining_s)，取消
+  0.001 下限放大；超期不发送。attempt1 未发送 release 落审计，
+  attempt>=2 未发送行留 TTL，前序已发送预留不释放。
+- Retry-After/退避 >= remaining 既有终态保留；sleep overshoot
+  后 reserve_attempt 拒绝 total_timeout 且 rejection_reason 落库。
+- 迟到成功按实际 usage 结算 success 审计，但不交业务使用，
+  抛 BudgetExceeded(total_timeout) 走确定性回退；timeout/network
+  outcome_unknown 预留保留，不重复结算、不额外 attempt 行。
+- 新增 tests/test_llm_deadline_3be.py 14 项 Fake Clock/sleep；
+  全套 410 passed、0 failed、0 skipped、覆盖率 92%，原 396
+  保留。独立提交，未推送，停等验收，不进 3B-F。真实 LLM/
+  PostgreSQL 并发/Docker 未验证；同步 provider 无法抢占，
+  不接受 timeout_s 的裸 provider 只能迟到丢弃。
+
+## 2026-12-21 3B-D 补充：中途拒绝原因持久化（396 passed，未推）
+- 中途 BudgetExceeded 的 rejection_reason 复用既有列持久化到
+  逻辑调用最后一次已结算 attempt 行（audit.py
+  record_logical_rejection 条件更新，仅改该列）：不建虚假
+  attempt 行，前序 attempt 结算/预留不变，重启后可读；
+  同因幂等、异因不覆盖、失败显式抛 AuditPersistenceError。
+  delay 超期限等同路径拒绝原因一并落库。
+- LLMUnavailable attempt>=2 逻辑停留 reserved 仍为已知限制，
+  恢复机制不释放前序已发送预留（未扩大状态机）。
+- 新增重启重开 DB 验证测试并强化中途终态 DB 断言；
+  396 passed、0 failed、0 skipped、覆盖率 92%，原 395 保留。
+  独立提交，未推送，停等验收，不进 3B-E。
+
+## 2026-12-21 3B-D 统一重试治理（395 passed，未推）
+- BudgetedProvider 成为唯一传输重试机制（Provider 保持单次）：
+  max_retries_per_logical_call=2 即单逻辑调用最多 3 次 HTTP，
+  env 可配、0 关闭；退避指数+full jitter，Retry-After 取大
+  不截短，delay>=remaining 不睡不预留抛原始错误。
+- 判定只看结构化字段：429 exhausted 不重试、rate_limited/
+  unknown 有界重试（unknown 记录无法识别限流语义日志，无
+  Prompt/Key）；408/500/502/503/504、timeout/network 重试；
+  400/401/403/501 及未列状态不重试。每次传输独立预检/原子
+  预留/审计行/结算，传输数=审计行数=预留次数。
+- 中途 BudgetExceeded：前序结算保留、无新行无新请求、预留
+  不释放、逻辑终态 error、抛 BudgetExceeded。mark_sent 失败
+  方案 A：抛错停重试、未发送行 TTL 释放。LLMUnavailable
+  attempt>=2 同构：不 release、不误标，行留 TTL 转 unknown。
+  审计结算失败不重试。reserved_tokens 为单 attempt 预留额，
+  逻辑 settled_tokens 为逐 attempt 之和（审计行各记本行）。
+- 新增 31 项 Fake Transport/Clock 测试（395 passed、0 failed、
+  0 skipped、覆盖率 92%）；既有单失败用例显式关重试，断言
+  未弱化。独立提交，未推送，停等验收，不进 3B-E。真实 LLM
+  未调用，PostgreSQL 并发/Docker 未验证，限制保留。
+
+## 2026-12-21 3B-C 第一步 Provider 单次传输化（364 passed，未推）
+- OpenAICompatibleProvider 删除 max_retries/sleep 与内部循环，
+  每次调用恰一次 HTTP；只做请求构造、单次传输、响应解析和
+  错误分类，不引入任何重试机制，治理层预算/期限逻辑未改。
+- LLMError 结构化字段 http_status/retry_after_s/error_kind/
+  quota_status；错误响应体最多读 16KB，仅 allow-list
+  code/type/status 分类 quota，原文不保存；429 本身不判
+  quota exhausted。Retry-After 支持秒数与注入 now 的
+  HTTP-date，负值归零、非法 None。
+- TimeoutError/socket timeout/URLError(reason=timeout)/
+  ETIMEDOUT 映射 PROVIDER_TIMEOUT，普通 URLError 仍 network；
+  BudgetedProvider 联动证明 outcome_unknown 且预留不释放。
+- 新增 tests/test_llm_retry_governance.py 31 项 Fake Transport：
+  六类单次传输、分类、16KB、quota、503 审计/预算/结算/
+  预留完整状态。全套 364 passed、0 skipped、覆盖率 92%。
+- 独立提交，未推送，停等验收，不进第二步统一重试治理。
+
+## 2026-12-21 审计表验收前核查：启动恢复接线（331 passed，未推）
+- app/main.py 启动（init_db 后、seed 前）调用
+  app/llm/audit.py:startup_audit_recovery，一次幂等扫描，
+  TTL 默认 300s（SUPPLYMIND_LLM_RESERVED_TTL_S 可调）；未发出
+  released、已发出 unknown 保留预留成本；失败只告警不阻断
+  启动，行保持 reserved 继续计日上限。无定时任务/外部系统。
+- 新增 3 项：仅扫过期行、4 线程并发启动扫描单次转换、
+  失败非致命且保守占用。全套 331 passed、0 skipped、92%。
+- 不进重试治理，不推送，停在审计表阶段等正式验收。
+
+## 2026-12-21 12:04 定时轮文档口径同步（328 passed 复跑确认）
+- 仓库真实状态已超前定时任务正文基线：本地 HEAD 2390092 审计表
+  三缺陷修复、328 passed/覆盖率 92% 未推，远程 CI #8 259 不混算；
+  Space supplymind 仍停在 319 已暂停/三项必修待批准口径。
+- 同步 README/TASK_BOARD/PROJECT_PLAN/BLOCKERS/DECISIONS/
+  ARCHITECTURE/DEMO/LLM_STAGE3_DESIGN 当前口径 319→328（历史
+  阶段数字保留）；全套复跑 328 passed。并行轮次正做启动恢复
+  接线（未提交代码改动），本轮不触碰、不进重试治理、不推送；
+  Space 待并行提交落地后按最终数字同步，避免中间口径。
+
+## 2026-12-21 审计表三缺陷修复（328 passed，未推）
+- 多尝试独立结算：settle_attempt_error + _finish_audit 逐尝试
+  结算，未显式结算的被取代尝试记 error/unknown、usage 与成本
+  NULL 不复制末次 usage；finish_attempt 条件 UPDATE 幂等。
+- reserved TTL 恢复 recover_stale_reserved：mark_sent 区分未发出
+  （released）与已发出（unknown，保留预留成本计日上限），
+  恢复原因/时间落库，重复运行与结算竞态仅一次状态转换。
+- reserve_attempt 每尝试独立预检：期限/尝试/Token/单次成本/
+  持久化日上限原子预留，拒绝在网络前且不建尝试行。
+- 新增 tests/test_llm_audit_hardening.py 9 项（文件 SQLite 独立
+  连接并发、故障注入、旧表加列迁移）；全套 328 passed、
+  0 skipped、覆盖率 92%。独立提交，未推送，未进重试治理。
+
+## 2026-12-20 08:04 定时轮文档口径核查（319 passed 复跑确认）
+- 核对仓库与 Space supplymind 一致：本地 HEAD 60ac777（审计表
+  774557b 之上仅文档同步）、319 passed/覆盖率 92% 未推，远程
+  CI #8 259（8f8d9d2），能力时间轴含 309 成本核算与 319 审计表，
+  重试治理 blocked 待审计表验收，Docker 未实测（本环境无 docker），
+  真实 LLM 未调用。Space 总览无变化，不重复写入。
+- 全仓文档口径扫描无虚假宣称（Docker 已验证/真实模型已调用/
+  319 已推均无命中）；各文档当前数字统一为本地 319 未推/远程
+  CI #8 259 不混算。唯一缺口：README 截图区未标注异常详情图
+  为 SM-015 前旧版，补注待有浏览器环境重截。仅文档，未改
+  业务代码与测试，未进入重试治理，未推送。
+- 全套 pytest 复跑 319 passed。Docker 实测条件不变（云端无
+  Docker，生产 requirements 无 ortools、容器内 Pareto 走回退
+  已如实标注）。
+
+## 2026-12-20 06:04 定时轮文档口径核查（319 passed 复跑确认）
+- 核对仓库与 Space supplymind 一致：本地 HEAD b7b71df（审计表
+  774557b 之上仅文档同步）、319 passed/覆盖率 92% 未推，远程
+  CI #8 259（8f8d9d2），能力时间轴含 309 成本核算与 319 审计表，
+  重试治理 blocked 待审计表验收，Docker 未实测（本环境无 docker），
+  真实 LLM 未调用。Space 总览无变化，不重复写入。
+- 修正过期口径：docs/LLM_STAGE3_DESIGN.md 头部仍停在设计时基线
+  a18ab10/205 未推送、远程 ce92e1d/187，易误读为当前状态；标注
+  为历史基线并补当前状态（3A/3B/3C 远程 CI #8 259，3D-A 274/
+  预算 291/成本 309/审计表 319 本地未推，待验收后才进重试治理）。
+  仅文档，未改业务代码与测试，未进入重试治理，未推送。
+- 全套 pytest 复跑 319 passed。异常详情截图仍旧版，待有浏览器
+  环境重截；Docker 实测条件不变（云端无 Docker）。
+
+## 2026-12-20 04:04 定时轮文档口径核查（319 passed 复跑确认）
+- 核对仓库与 Space supplymind 一致：本地 HEAD 3075ad5（审计表
+  774557b 之上仅文档同步）、319 passed/覆盖率 92% 未推，远程
+  CI #8 259（8f8d9d2），能力时间轴含 309 成本核算与 319 审计表，
+  重试治理 blocked 待审计表验收，Docker 未实测（本环境无 docker），
+  真实 LLM 未调用。Space 总览无变化，不重复写入。
+- 修正过期口径：DECISIONS.md 停在 D14（Phase 6 时期），D7
+  「OR-Tools 暂缓」已被阶段二取代；补 D15-D20 登记阶段一编排、
+  阶段二 Pareto、阶段三 LLM 边界、3D-A 会话安全、3D-B 预算/成本/
+  审计治理与当前基线/重试治理遗留。仅文档，未改业务代码与测试，
+  未进入重试治理，未推送。
+
+## 2026-12-20 02:04 定时轮文档口径核查（319 passed 复跑确认）
+- 核对仓库与 Space supplymind 一致：本地 HEAD 6f5a322（审计表
+  774557b 之上仅文档同步）、319 passed/覆盖率 92% 未推，远程
+  CI #8 259（8f8d9d2），能力时间轴含 309 成本核算与 319 审计表，
+  重试治理 blocked 待审计表验收，Docker 未实测，真实 LLM 未调用。
+  Space 无变化，不重复写入。
+- 修正过期口径：PROJECT_PLAN 187/93% 与 Phase 6 口径、README 尾部
+  「3D 未实施」并补 3D 会话安全/预算/成本/审计一节、docs/DEMO.md
+  187 与 CI 未实测表述、TASK_BOARD SM-013 行，统一为本地 319 未推/
+  远程 CI #8 259 不混算。仅文档，未改业务代码与测试，未进入
+  重试治理，未推送。
+
+## 2026-12-20 01:04 定时轮文档口径核查（319 passed 复跑确认）
+- 核对仓库与 Space supplymind 一致：本地 HEAD 5c464e9（审计表
+  774557b 之上仅文档同步）、319 passed/覆盖率 92% 未推，远程
+  CI #8 259（8f8d9d2），能力时间轴含 309 成本核算与 319 审计表，
+  重试治理任务 blocked 待审计表验收，Docker 未实测，真实 LLM
+  未调用。Space 无变化，不重复写入。
+- 修正过期口径：docs/ARCHITECTURE.md 仍停在 259/3C，更新为
+  319/3D-A/3D-B（模型清单补 Plan/异常/Agent/澄清/审计表，新增
+  3D 会话安全与预算审计边界、重试治理遗留、Docker/ortools 回退
+  标注）。仅文档，未改业务代码与测试，未进入重试治理，未推送。
+- 全套 pytest 复跑 319 passed。
+
+## 2026-12-20 定时轮文档口径核查（319 passed 复跑确认）
+- 核对仓库与 Space：本地 HEAD 774557b、319 passed/覆盖率 92% 未推，
+  远程 CI #8 259（8f8d9d2），Docker 未实测，真实 LLM 未调用，
+  审计表待验收、未进入重试治理、未推送。
+- 修正过期口径：TASK_BOARD SM-020 改为已推远程 CI #8、阻塞段与
+  BLOCKERS 改为远程至 3C/本地 319 未推（本地远程不混算）。
+- 全套 pytest 复跑 319 passed。仅文档，未改业务代码与测试。
+
+## 2026-12-19 SM-026 阶段三 3D-B 审计表（319 passed，覆盖率 92%）
+- 新增 llm_call_records 表与 app/llm/audit.py：逐传输尝试一行，
+  runtime_run_id/logical_call_id/attempt_no/operation 关联；
+  reserved 行在网络调用前提交，审计写失败 fail-closed（不发
+  模型调用）；结算更新失败抛 AuditPersistenceError 不伪装成功，
+  行保持 reserved 可追溯且预留成本继续计入日上限；预算拒绝
+  以 attempt_no=0 落库，拒绝记录写失败时内存标记
+  rejection_unrecorded 不静默。
+- 每日成本上限持久化：按 UTC 日+货币汇总审计表
+  reserved/success/error 行 coalesce(estimated,reserved)，
+  检查与预留插入同写事务；跨重启、同库多进程共享，非分布
+  式共识。无审计 sink 时保留单进程 DailyCostLedger 回退。
+- 接线：provider_from_env(session_factory) 注入 sink；抽取/
+  澄清/决策建议/Pareto 解释真实路径均传工厂，审计独立
+  session 提交，不提交/回滚业务状态。不存 Key、Prompt、
+  用户原文、模型响应；未知成本 NULL 不记零。
+- 原 309 项保留，新增 10 项 Mock/Fake 测试（成功/错误/拒绝
+  落库、无敏感文本、日上限跨预算持久化、双线程并发日上限
+  一胜一拒、审计失败 fail-closed、结算失败显式、第二尝试行、
+  工厂接线、旧库建表）。真实模型未调用，未推 GitHub。
+
+## 2026-12-19 SM-025 阶段三 3D-B-B Token 与成本核算（309 passed，覆盖率 92%）
+- 新增 app/llm/usage.py：Usage 规范化（prompt/completion 与
+  input/output 两种命名、cached 别名、total 缺失推导、不一致
+  重算并标记、畸形/单边降级 unavailable 不记零）、PricingConfig
+  （pricing_version/单货币校验/混币拒绝/负价拒绝，经
+  SUPPLYMIND_LLM_PRICING_CONFIG 内联 JSON 或文件注入，代码不写死
+  价格）、CostEstimator（Decimal、unit_tokens 单位明确、cached
+  计价与 fallback 标记、未知模型/usage 成本 None 不记零）。
+- budget.py 接入：调用前按估算输入+最大输出预留成本，单次成本
+  上限与每日成本上限（单进程 DailyCostLedger，UTC 日+货币，
+  跨运行共享、过期日清理）均在网络前检查；响应后按实际 usage
+  结算差额并保存价格版本/单价快照/货币/usage 来源，未知 usage
+  保留预留且成本记未知；成本上限开启但价格未知时真实 Provider
+  fail-closed 拒绝（pricing_unknown），Mock 仅豁免真实成本限制，
+  仍受调用/Token/隔离/审计记录约束，其 usage 改为非零估算标记。
+- 明确边界：预算并发保证仅覆盖单进程内共享 RuntimeBudget 实例，
+  日账本同为单进程；不宣称跨进程/分布式预算控制，多实例为
+  每实例上限。估算成本不是真实账单。
+- 3D-B-C 遗留项登记：原始 Provider 内部重试未上移、传输尝试
+  预算不能完整统计内部重试、60s 总时限未覆盖内部全部重试与
+  等待；统一治理后重新验证实际传输次数/总时限/预算结算。
+- 原 291 项保留，新增 18 项 Mock/Fake 测试，真实模型未调用，
+  未改重试机制/前端/Docker，未推 GitHub，等待验收。
+
+## 2026-12-19 SM-024 阶段三 3D-B-A LLM 运行预算框架（291 passed，覆盖率 92%）
+- 新增 app/llm/budget.py：BudgetPolicy（默认逻辑 4/传输尝试 12/
+  修复 1/Token 预留 60000/单次输出 1024/总时限 60s，成本与日
+  上限默认关闭，全部可经 SUPPLYMIND_LLM_* 配置并校验）、
+  RuntimeBudget（单业务运行生命周期、线程锁原子预留、调用前
+  检查、响应后按 usage 结算、未知 usage 全额结算不记零、超时
+  outcome_unknown 不释放、未发出请求才释放、关联 ID
+  runtime_run_id/logical_call_id/operation/attempt 供后续审计表
+  持久化）、BudgetedProvider 装饰器（预算拒绝抛 BUDGET_EXCEEDED
+  与 Provider 错误区分，走现有确定性回退）。
+- 接入：provider_from_env 有 Key 时返回预算包装（无 Key 仍
+  NullProvider）；决策建议与 Pareto 解释共用同一 provider 即
+  共享预算，澄清每次回答操作新建预算、会话累计只统计；抽取/
+  解释修复调用传 repair 标记单独计数；max_output_tokens 与剩余
+  时限 timeout 实际下发 Provider（OpenAI 兼容请求体 max_tokens）。
+- 未做：成本核算、传输重试上移、审计表、前端、Docker（后续
+  子阶段）。原 274 项保留，新增 17 项 Mock/Fake/假时钟测试，
+  真实模型未调用。
+
+## 2026-12-19 SM-023 阶段三 3D-A 补充修订（274 passed，覆盖率 92%）
+- 限流器内存清理：allow() 内至多每窗口一次周期清扫，删除命中
+  全部过期的 key，活跃 key 的滑动窗口历史与阈值不变；保持线程
+  安全与可注入时钟，不引入外部依赖。新增 tracked_keys 观测属性
+  与过期清扫/churn 有界测试。
+- 幂等并发正式测试：文件型临时 SQLite、独立连接、屏障 Provider
+  制造确定性竞争（无随机 sleep）。同键同内容双线程均成功、结果
+  完全一致、只消耗一轮、一条幂等记录、无意外 409；同键不同
+  内容一成功一 409、只消耗一轮、一条记录。现有实现无竞争问题，
+  未改澄清服务。未改 LLM 预算、前端、Docker；真实模型未调用；
+  未推 GitHub，等待验收后再进 3D-B。
+
+## 2026-12-19 SM-022 阶段三 3D-A 会话安全（271 passed，覆盖率 92%）
+- 幂等键与内容哈希绑定：同键同内容重放首次结果不耗轮（含终态），
+  同键不同内容 409；幂等记录与会话更新同事务原子提交。
+- version 乐观锁条件更新，并发失败 409 不自动合并；抽取/提问在
+  写事务外完成，不持 SQLite 写锁等 LLM；文件型 SQLite 真并发测试。
+- 会话 code 改 secrets.token_hex(16) 128bit；actor 归属一致性校验
+  （非身份认证，无登录系统，不宣称用户鉴权）；24h 过期 410；
+  三接口单进程滑动窗口限流 429（非分布式防护）。
+- init_db 迁移扩展 clarification_sessions 三列，旧库升级/旧数据
+  保留/重复初始化有测试。未改 LLM 预算、前端、Docker；OR-Tools
+  进生产依赖的决策留 3D-D。真实模型未调用；未推 GitHub。
+
 ## 2026-12-19 SM-020 阶段三 3C Pareto 解释生成（259 passed，覆盖率 92%）
 - LLM 只写无数字模板与结构化指标引用，服务端校验并渲染真实候选
   数字；非法/注入/越权输出一次修复仍失败则整段回退确定性模板。

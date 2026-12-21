@@ -41,9 +41,11 @@ def test_full_approval_flow_via_api():
         "expected_version": version})
     assert resp.status_code == 200, resp.text
     assert resp.json()["status"] == "EXECUTED"
-    # Replay with same key: idempotent, no double-apply.
+    # Replay with same key and same parameters (fingerprint-bound):
+    # idempotent, no double-apply.
     resp = client.post(f"/plans/{pid}/execute", json={
-        "actor": "manager", "idempotency_key": f"api-exec-{pid}"})
+        "actor": "manager", "idempotency_key": f"api-exec-{pid}",
+        "expected_version": version})
     assert resp.json()["idempotent_replay"] is True
     resp = client.post(f"/plans/{pid}/rollback", json={
         "actor": "manager", "idempotency_key": f"api-rb-{pid}"})

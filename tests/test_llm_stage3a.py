@@ -255,7 +255,7 @@ def test_openai_compatible_provider_parses_mock_transport():
 
     provider = OpenAICompatibleProvider(
         api_key="placeholder-credential", base_url="https://example.invalid/v1",
-        model="mock-remote", opener=opener, sleep=lambda _: None)
+        model="mock-remote", opener=opener)
     result = provider.complete_structured(
         task="extract_exception", messages=[], schema_name="ExtractedSlots")
     assert result.payload["material_code"] == "M001"

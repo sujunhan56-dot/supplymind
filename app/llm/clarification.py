@@ -18,17 +18,19 @@ only hashes and structured results.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import re
-import uuid
+import secrets
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..agent import _parse_delay_days
 from ..decision.context import canonical_hash
-from ..models import ClarificationSession
+from ..models import ClarificationIdempotency, ClarificationSession
 from .extraction import extract_exception
 from .guard import entity_catalog, injection_signals, validate_slots
 from .prompts import CLARIFICATION_PROMPT_VERSION, clarification_messages
@@ -36,6 +38,15 @@ from .provider import LLMError, LLMProvider, provider_from_env
 from .schemas import ClarificationQuestion, ExtractedSlots
 
 MAX_CLARIFICATION_ROUNDS = 2
+SESSION_TTL = dt.timedelta(hours=24)
+
+
+class ClarificationConflict(Exception):
+    """409: optimistic-lock loss or idempotency-key content mismatch."""
+
+
+class ClarificationExpired(Exception):
+    """410: session past its expiry; start a new clarification."""
 
 _SLOT_LABELS = {
     "exception_type": "异常类型（如物料短缺、供应商延期）",
@@ -198,101 +209,194 @@ def _to_dict(row: ClarificationSession) -> dict:
         "model": row.model,
         "prompt_version": row.prompt_version,
         "history": json.loads(row.history_json),
+        "version": row.version or 0,
+        "actor": row.actor or "",
+        "expires_at": (row.expires_at.isoformat()
+                       if row.expires_at else None),
         "needs_clarification": row.status == "needs_clarification",
         "manual_form_required": row.status == "clarification_exhausted",
     }
 
 
-def _apply(row: ClarificationSession, checked: dict, *,
-           session: Session, untrusted_text: str, provider,
-           history_entry: dict) -> dict:
+def _outcome(session: Session, checked: dict, *, answers_received: int,
+             max_rounds: int, untrusted_text: str, provider,
+             history_entry: dict) -> dict:
+    """Compute the next session state WITHOUT writing to the DB.
+
+    Question phrasing may call an LLM; it must happen before any
+    write transaction is opened so a SQLite write lock is never held
+    while waiting on the network.
+    """
     missing = checked["missing"]
     invalid = checked["invalid_entities"]
     complete = not missing and not invalid
-    row.slots_json = json.dumps(checked["slots"], ensure_ascii=False)
-    row.missing_json = json.dumps(missing, ensure_ascii=False)
-    row.invalid_json = json.dumps(invalid, ensure_ascii=False)
+    fields = {
+        "slots_json": json.dumps(checked["slots"], ensure_ascii=False),
+        "missing_json": json.dumps(missing, ensure_ascii=False),
+        "invalid_json": json.dumps(invalid, ensure_ascii=False),
+    }
     if complete:
-        row.status = "completed"
-        row.question = ""
-        row.question_source = "none"
+        fields.update(status="completed", question="",
+                      question_source="none")
         history_entry["decision"] = "槽位完整，澄清完成"
-    elif row.answers_received >= row.max_rounds:
-        row.status = "clarification_exhausted"
-        row.question = ""
-        row.question_source = "none"
+    elif answers_received >= max_rounds:
+        fields.update(status="clarification_exhausted", question="",
+                      question_source="none")
         history_entry["decision"] = (
-            f"已用满 {row.max_rounds} 轮澄清仍缺失，转人工表单，不猜测填充")
+            f"已用满 {max_rounds} 轮澄清仍缺失，转人工表单，不猜测填充")
     else:
-        row.status = "needs_clarification"
         phrased = _phrase_question(
             session, missing=missing, invalid=invalid,
             slots=checked["slots"], untrusted_text=untrusted_text,
             provider=provider)
-        row.question = phrased["question"]
-        row.question_source = phrased["question_source"]
-        row.provider = phrased["provider"]
-        row.model = phrased["model"]
-        row.prompt_version = phrased["prompt_version"]
+        fields.update(
+            status="needs_clarification", question=phrased["question"],
+            question_source=phrased["question_source"],
+            provider=phrased["provider"], model=phrased["model"],
+            prompt_version=phrased["prompt_version"])
         history_entry["question_source"] = phrased["question_source"]
-        history_entry["question_fallback_reason"] = phrased["fallback_reason"]
+        history_entry["question_fallback_reason"] = \
+            phrased["fallback_reason"]
         history_entry["decision"] = "规则层判定仍有缺失，继续澄清"
-    history = json.loads(row.history_json)
-    history.append(history_entry)
-    row.history_json = json.dumps(history, ensure_ascii=False)
-    session.commit()
-    return _to_dict(row)
+    return fields
+
+
+def _check_actor(row_actor: str, actor: str, code: str) -> None:
+    """Actor ownership consistency check.
+
+    This is NOT authentication (the system has no login; actor is a
+    caller-supplied label). It only prevents accidental cross-talk
+    between sessions started under different actor labels. A
+    mismatch is reported as not-found so session existence is not
+    leaked to a different actor.
+    """
+    if row_actor and actor != row_actor:
+        raise LookupError(f"澄清会话不存在: {code}")
+
+
+def _check_expiry(row: ClarificationSession) -> None:
+    if row.expires_at is not None:
+        expires = row.expires_at
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=dt.timezone.utc)
+        if dt.datetime.now(dt.timezone.utc) >= expires:
+            raise ClarificationExpired(
+                "澄清会话已过期，请重新开始澄清")
+
+
+def _load(session: Session, code: str) -> ClarificationSession:
+    row = session.scalar(select(ClarificationSession).where(
+        ClarificationSession.code == code))
+    if row is None:
+        raise LookupError(f"澄清会话不存在: {code}")
+    return row
 
 
 def start_clarification(session: Session, text: str, *,
                         provider: LLMProvider | None = None,
-                        known_context: dict | None = None) -> dict:
+                        known_context: dict | None = None,
+                        actor: str = "") -> dict:
     if not text or not text.strip():
         raise ValueError("异常描述不能为空")
-    provider = provider or provider_from_env()
+    if provider is None:
+        from sqlalchemy.orm import sessionmaker
+        provider = provider_from_env(session_factory=sessionmaker(
+            bind=session.get_bind(), expire_on_commit=False))
     known = known_context or {}
     extracted = extract_exception(session, text, provider=provider,
                                   known_context=known)
     checked = _merge_and_validate(
         session, {}, extracted["slots"], text, known,
         prior_invalid=extracted["invalid_entities"])
+    history_entry = {
+        "round": 0, "event": "start",
+        "input_hash": canonical_hash({"text": text}),
+        "extraction_status": extracted["status"],
+        "llm_used": extracted["llm_used"],
+        "injection_signals": injection_signals(text),
+        "missing_after": checked["missing"],
+        "invalid_entities": checked["invalid_entities"],
+    }
+    fields = _outcome(
+        session, checked, answers_received=0,
+        max_rounds=MAX_CLARIFICATION_ROUNDS, untrusted_text=text,
+        provider=provider, history_entry=history_entry)
+    values = {
+        "provider": getattr(provider, "name", "null"),
+        "model": getattr(provider, "model", ""),
+        "prompt_version": CLARIFICATION_PROMPT_VERSION,
+    }
+    values.update(fields)
     row = ClarificationSession(
-        code=f"CLR-{uuid.uuid4().hex[:12].upper()}",
+        # 128-bit random credential (secrets), not a guessable id.
+        code=f"CLR-{secrets.token_hex(16)}",
         answers_received=0, max_rounds=MAX_CLARIFICATION_ROUNDS,
         known_context_json=json.dumps(known, ensure_ascii=False),
-        provider=getattr(provider, "name", "null"),
-        model=getattr(provider, "model", ""),
-        prompt_version=CLARIFICATION_PROMPT_VERSION)
+        history_json=json.dumps([history_entry], ensure_ascii=False),
+        version=0, actor=actor or "",
+        expires_at=dt.datetime.now(dt.timezone.utc) + SESSION_TTL,
+        **values)
     session.add(row)
-    session.flush()
-    return _apply(
-        row, checked, session=session, untrusted_text=text,
-        provider=provider,
-        history_entry={
-            "round": 0, "event": "start",
-            "input_hash": canonical_hash({"text": text}),
-            "extraction_status": extracted["status"],
-            "llm_used": extracted["llm_used"],
-            "injection_signals": injection_signals(text),
-            "missing_after": checked["missing"],
-            "invalid_entities": checked["invalid_entities"],
-        })
+    session.commit()
+    return _to_dict(row)
+
+
+def _idempotent_replay(session: Session, code: str,
+                       idempotency_key: str | None,
+                       content_hash: str) -> dict | None:
+    """Return the stored first result, or raise 409 on key reuse
+    with different content. Replay semantics are fixed: the first
+    result is returned verbatim and no round is consumed, even if
+    the session has since reached a terminal state."""
+    if not idempotency_key:
+        return None
+    record = session.scalar(select(ClarificationIdempotency).where(
+        ClarificationIdempotency.session_code == code,
+        ClarificationIdempotency.idempotency_key == idempotency_key))
+    if record is None:
+        return None
+    if record.content_hash != content_hash:
+        raise ClarificationConflict(
+            "幂等键已用于不同内容的回答，请更换幂等键")
+    return json.loads(record.result_json)
 
 
 def answer_clarification(session: Session, code: str, text: str, *,
-                         provider: LLMProvider | None = None) -> dict:
+                         provider: LLMProvider | None = None,
+                         actor: str = "",
+                         idempotency_key: str | None = None) -> dict:
     if not text or not text.strip():
         raise ValueError("澄清回答不能为空")
-    row = session.scalar(select(ClarificationSession).where(
-        ClarificationSession.code == code))
-    if row is None:
-        raise LookupError(f"澄清会话不存在: {code}")
+    content_hash = canonical_hash(
+        {"code": code, "text": text, "actor": actor or ""})
+    row = _load(session, code)
+    _check_actor(row.actor or "", actor or "", code)
+    replay = _idempotent_replay(session, code, idempotency_key,
+                                content_hash)
+    if replay is not None:
+        return replay
+    _check_expiry(row)
     if row.status != "needs_clarification":
         raise ValueError(f"澄清会话已结束（{row.status}），不能继续回答")
-    provider = provider or provider_from_env()
-    known = json.loads(row.known_context_json)
-    previous = json.loads(row.slots_json)
-    missing_before = json.loads(row.missing_json)
+    # Snapshot, then release the read transaction: extraction and
+    # question phrasing may wait on an LLM and must not hold a
+    # SQLite write transaction (no writes have happened yet).
+    snapshot = {
+        "version": row.version or 0,
+        "answers_received": row.answers_received,
+        "max_rounds": row.max_rounds,
+        "slots": json.loads(row.slots_json),
+        "known": json.loads(row.known_context_json),
+        "missing_before": json.loads(row.missing_json),
+        "history": json.loads(row.history_json),
+    }
+    session.rollback()
+    if provider is None:
+        from sqlalchemy.orm import sessionmaker
+        provider = provider_from_env(session_factory=sessionmaker(
+            bind=session.get_bind(), expire_on_commit=False))
+    known = snapshot["known"]
+    previous = snapshot["slots"]
     extracted = extract_exception(
         session, text, provider=provider,
         known_context={"exception_type": previous.get("exception_type")}
@@ -300,25 +404,71 @@ def answer_clarification(session: Session, code: str, text: str, *,
     checked = _merge_and_validate(
         session, previous, extracted["slots"], text, known,
         prior_invalid=extracted["invalid_entities"])
-    row.answers_received += 1
-    return _apply(
-        row, checked, session=session, untrusted_text=text,
-        provider=provider,
-        history_entry={
-            "round": row.answers_received, "event": "answer",
-            "input_hash": canonical_hash({"text": text}),
-            "extraction_status": extracted["status"],
-            "llm_used": extracted["llm_used"],
-            "injection_signals": injection_signals(text),
-            "missing_before": missing_before,
-            "missing_after": checked["missing"],
-            "invalid_entities": checked["invalid_entities"],
-        })
+    answers_received = snapshot["answers_received"] + 1
+    history_entry = {
+        "round": answers_received, "event": "answer",
+        "input_hash": canonical_hash({"text": text}),
+        "extraction_status": extracted["status"],
+        "llm_used": extracted["llm_used"],
+        "injection_signals": injection_signals(text),
+        "missing_before": snapshot["missing_before"],
+        "missing_after": checked["missing"],
+        "invalid_entities": checked["invalid_entities"],
+    }
+    fields = _outcome(
+        session, checked, answers_received=answers_received,
+        max_rounds=snapshot["max_rounds"], untrusted_text=text,
+        provider=provider, history_entry=history_entry)
+    history = snapshot["history"] + [history_entry]
+    session.rollback()  # end read txn before the write below
+    # Optimistic lock: conditional update on the snapshot version.
+    # A concurrent answer that already committed bumps the version,
+    # so this update matches 0 rows -> 409, never a silent merge.
+    result = session.execute(
+        update(ClarificationSession)
+        .where(ClarificationSession.code == code,
+               ClarificationSession.version == snapshot["version"],
+               ClarificationSession.status == "needs_clarification")
+        .values(**fields,
+                answers_received=answers_received,
+                history_json=json.dumps(history, ensure_ascii=False),
+                version=snapshot["version"] + 1,
+                updated_at=dt.datetime.now(dt.timezone.utc)))
+    if result.rowcount == 0:
+        session.rollback()
+        # A concurrent request with the same idempotency key may
+        # have committed first: replay its result instead of 409.
+        replay = _idempotent_replay(session, code, idempotency_key,
+                                    content_hash)
+        if replay is not None:
+            return replay
+        raise ClarificationConflict(
+            "澄清会话已被并发回答更新，请刷新后重试")
+    session.expire_all()
+    updated = _load(session, code)
+    payload = _to_dict(updated)
+    if idempotency_key:
+        # Same transaction as the session update: atomic commit.
+        session.add(ClarificationIdempotency(
+            session_code=code, idempotency_key=idempotency_key,
+            content_hash=content_hash,
+            result_json=json.dumps(payload, ensure_ascii=False)))
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        replay = _idempotent_replay(session, code, idempotency_key,
+                                    content_hash)
+        if replay is not None:
+            return replay
+        raise ClarificationConflict(
+            "澄清会话已被并发回答更新，请刷新后重试")
+    return payload
 
 
-def get_clarification(session: Session, code: str) -> dict:
-    row = session.scalar(select(ClarificationSession).where(
-        ClarificationSession.code == code))
-    if row is None:
-        raise LookupError(f"澄清会话不存在: {code}")
+def get_clarification(session: Session, code: str, *,
+                      actor: str = "") -> dict:
+    row = _load(session, code)
+    _check_actor(row.actor or "", actor or "", code)
+    _check_expiry(row)
     return _to_dict(row)

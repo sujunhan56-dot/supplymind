@@ -5,7 +5,7 @@ app.engine. Approval/execution endpoints arrive in Phase 5.
 """
 from __future__ import annotations
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -17,6 +17,14 @@ from .seed import seed
 
 engine = make_engine()
 SessionLocal = init_db(engine)
+# Startup audit recovery: one idempotent scan for stale LLM
+# reservations left by a crashed process (never-sent -> released,
+# sent-but-unknown -> unknown, reserved cost kept in daily ledger).
+# Non-fatal: failure leaves rows reserved/conservative and the
+# deterministic service still starts. No scheduler involved.
+from .llm.audit import startup_audit_recovery  # noqa: E402
+
+_startup_audit_recovery = startup_audit_recovery(SessionLocal)
 with SessionLocal() as _s:
     seed(_s)
 
@@ -27,6 +35,25 @@ app = FastAPI(title="SupplyMind", version="0.1.0",
 def get_session():
     with SessionLocal() as session:
         yield session
+
+
+# Stage 3D-A clarification rate limits. In-process sliding window:
+# single-process protection only, NOT distributed rate limiting.
+from .ratelimit import SlidingWindowLimiter  # noqa: E402
+
+_clarification_start_limiter = SlidingWindowLimiter(
+    limit=10, window_seconds=60)
+_clarification_answer_limiter = SlidingWindowLimiter(
+    limit=20, window_seconds=60)
+_clarification_get_limiter = SlidingWindowLimiter(
+    limit=60, window_seconds=60)
+
+
+def _rate_limit(limiter: SlidingWindowLimiter, request: Request,
+                actor: str) -> None:
+    client = request.client.host if request.client else "unknown"
+    if not limiter.allow(f"{client}|{actor or ''}"):
+        raise HTTPException(429, "请求过于频繁，请稍后再试")
 
 
 def _material(session: Session, code: str) -> Material:
@@ -104,12 +131,16 @@ def integrity(session: Session = Depends(get_session)):
 # ---------- Phase 4/5: plans, approval, execution, rollback ----------
 from . import workflow  # noqa: E402
 from .models import AuditLog, Plan  # noqa: E402
-from .plans import PlanError, PlanGenerator, plan_to_dict  # noqa: E402
+from .plans import (PlanError, PlanGenerator,
+                    generate_and_persist_idempotent, plan_to_dict)  # noqa: E402
 
 
 class PlanGenerateRequest(BaseModel):
     created_by: str = Field(default="planner", min_length=1)
     persist: bool = True
+    # Stage D-2: one key per generation intent; replay returns the
+    # original batch instead of stacking duplicate drafts.
+    idempotency_key: str | None = Field(default=None, max_length=128)
 
 
 class TransitionRequest(BaseModel):
@@ -146,15 +177,22 @@ def generate_plans(code: str, req: PlanGenerateRequest,
                    session: Session = Depends(get_session)):
     order = _order(session, code)
     try:
-        generator = PlanGenerator(session)
-        candidates = generator.generate(order)
+        if req.persist:
+            plans, replayed = generate_and_persist_idempotent(
+                session, order, created_by=req.created_by,
+                idempotency_key=req.idempotency_key, scope=f"order:{code}")
+            if not plans:
+                return {"order_code": code, "plans": [],
+                        "idempotent_replay": replayed,
+                        "message": "无叶子物料缺口，无需处置方案"}
+            return {"order_code": code, "idempotent_replay": replayed,
+                    "message": ("该生成请求已处理，未重复生成方案"
+                                if replayed else None),
+                    "plans": [plan_to_dict(session, p) for p in plans]}
+        candidates = PlanGenerator(session).generate(order)
         if not candidates:
             return {"order_code": code, "plans": [],
                     "message": "无叶子物料缺口，无需处置方案"}
-        if req.persist:
-            plans = generator.persist(order, candidates, created_by=req.created_by)
-            return {"order_code": code,
-                    "plans": [plan_to_dict(session, p) for p in plans]}
         return {"order_code": code, "plans": candidates}
     except (CycleError, DataIntegrityError, PlanError) as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -296,14 +334,20 @@ def llm_extract_exception(req: LLMExtractRequest,
 class LLMClarificationStartRequest(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     known_context: dict | None = None
+    # Actor label for session ownership consistency only; this is
+    # not authentication (there is no login system).
+    actor: str = Field(default="", max_length=64)
 
 
 class LLMClarificationAnswerRequest(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
+    actor: str = Field(default="", max_length=64)
+    idempotency_key: str | None = Field(default=None, max_length=128)
 
 
 @app.post("/llm/clarification/start")
 def llm_clarification_start(req: LLMClarificationStartRequest,
+                            request: Request,
                             session: Session = Depends(get_session)):
     """Start bounded (max 2 answer rounds) slot clarification.
 
@@ -311,9 +355,11 @@ def llm_clarification_start(req: LLMClarificationStartRequest,
     plan, approval, or inventory change.
     """
     from .llm import start_clarification
+    _rate_limit(_clarification_start_limiter, request, req.actor)
     try:
         return start_clarification(session, req.text,
-                                   known_context=req.known_context)
+                                   known_context=req.known_context,
+                                   actor=req.actor)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -321,24 +367,38 @@ def llm_clarification_start(req: LLMClarificationStartRequest,
 @app.post("/llm/clarification/{code}/answer")
 def llm_clarification_answer(code: str,
                              req: LLMClarificationAnswerRequest,
+                             request: Request,
                              session: Session = Depends(get_session)):
-    from .llm import answer_clarification
+    from .llm import (ClarificationConflict, ClarificationExpired,
+                      answer_clarification)
+    _rate_limit(_clarification_answer_limiter, request, req.actor)
     try:
-        return answer_clarification(session, code, req.text)
+        return answer_clarification(
+            session, code, req.text, actor=req.actor,
+            idempotency_key=req.idempotency_key
+            or request.headers.get("idempotency-key"))
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
+    except ClarificationConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ClarificationExpired as exc:
+        raise HTTPException(410, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
 
 @app.get("/llm/clarification/{code}")
-def llm_clarification_get(code: str,
+def llm_clarification_get(code: str, request: Request,
+                          actor: str = "",
                           session: Session = Depends(get_session)):
-    from .llm import get_clarification
+    from .llm import ClarificationExpired, get_clarification
+    _rate_limit(_clarification_get_limiter, request, actor)
     try:
-        return get_clarification(session, code)
+        return get_clarification(session, code, actor=actor)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
+    except ClarificationExpired as exc:
+        raise HTTPException(410, str(exc)) from exc
 
 
 @app.post("/agent/ask")
@@ -626,6 +686,8 @@ class ExceptionCloseRequest(BaseModel):
 
 class ExceptionActorRequest(BaseModel):
     actor: str = Field(min_length=1)
+    # Used by plan generation (stage D-2); ignored by other actions.
+    idempotency_key: str | None = Field(default=None, max_length=128)
 
 
 def _exc_call(fn, *args, **kwargs):
@@ -724,16 +786,17 @@ def generate_exception_plans(code: str, req: ExceptionActorRequest,
                  "请在上报时关联订单，或先处理关联订单的系统异常")
     _exc_call(_exc.mark_disposing, session, code, req.actor)
     try:
-        generator = PlanGenerator(session)
-        candidates = generator.generate(case.order)
-        plans = (generator.persist(case.order, candidates,
-                                   created_by=req.actor)
-                 if candidates else [])
+        plans, replayed = generate_and_persist_idempotent(
+            session, case.order, created_by=req.actor,
+            idempotency_key=req.idempotency_key, scope=f"exception:{code}")
     except (CycleError, DataIntegrityError, PlanError) as exc:
         raise HTTPException(422, str(exc)) from exc
     detail = _exception_detail(session, code)
     detail["generated_plans"] = [plan_to_dict(session, p) for p in plans]
-    if not candidates:
+    detail["idempotent_replay"] = replayed
+    if replayed:
+        detail["message"] = "该生成请求已处理，未重复生成方案"
+    elif not plans:
         detail["message"] = "关联订单当前无叶子物料缺口，无需处置方案"
     return detail
 
@@ -856,7 +919,7 @@ def create_decision_run(code: str, req: DecisionRunRequest,
         llm_provider = None
         if req.use_llm_suggestions or req.use_llm_explanation:
             from .llm import provider_from_env
-            llm_provider = provider_from_env()
+            llm_provider = provider_from_env(session_factory=SessionLocal)
         return _run_decision(
             session, code, actor=req.actor,
             persist_drafts=req.persist_drafts,
@@ -917,7 +980,7 @@ def decision_run_pareto_explanation(
     from .llm import explain_pareto_candidates, provider_from_env
     try:
         explanation = explain_pareto_candidates(
-            candidates, provider=provider_from_env(),
+            candidates, provider=provider_from_env(session_factory=SessionLocal),
             untrusted_context=req.untrusted_context)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc

@@ -8,7 +8,10 @@
 ```
 app/
   models.py   领域模型：Factory/ProductionLine/Material/BomItem/Inventory/
-              Supplier/PurchaseOrder/ProductionOrder/Substitute/AuditLog
+              Supplier/PurchaseOrder/ProductionOrder/Substitute/AuditLog/
+              Plan/PlanAction/ExecutionRecord/ExceptionCase/ExceptionEvent/
+              AgentRun/AgentToolCall/ClarificationSession/
+              ClarificationIdempotency/LLMCallRecord（llm_call_records）
   db.py       引擎与会话（SUPPLYMIND_DATABASE_URL，默认 SQLite）
   seed.py     可复现合成数据集（幂等，固定基准日）
   engine.py   BomEngine（展开/环检测/where-used）+
@@ -20,7 +23,10 @@ app/
               无法解析明确返回不支持+示例，绝不编造数字/不审批执行
   static/index.html  业务界面单页（九模块 ERP 布局，数据走 JSON API）
   main.py     FastAPI 接口层（只调用 engine/plans/workflow/agent，不含业务计算）
-tests/        引擎手算 + 方案/工作流 + 加固 + Agent/界面/演示/发布/异常生命周期/LLM 3A/3B/3C 测试（259，app 覆盖率 92%）
+tests/        引擎手算 + 方案/工作流 + 加固 + Agent/界面/演示/发布/异常生命周期/
+              LLM 3A/3B/3C/3D-A/3D-B（预算/成本核算/审计表）测试
+              （本地 331 passed，app 覆盖率 92%，未推 GitHub；
+              远程 CI #8 为 3C 的 259 passed，两者不混算）
 ```
 
 ## 数量语义（不可含糊）
@@ -43,7 +49,7 @@ tests/        引擎手算 + 方案/工作流 + 加固 + Agent/界面/演示/发
 - Phase 6 Agent 只调用后端工具，不直改数据；唯一可选写操作是显式
   persist_plans=true 时保存 DRAFT 方案，批准/执行/回滚请求一律拒绝
 
-## LLM 3A/3B/3C 边界
+## LLM 3A/3B/3C/3D 边界
 
 `app/llm/` 只做结构化抽取、缺失识别、分支内只读工具建议与指标引用
 护栏。不可信文本不进入 system 指令；实体与跨实体关系由数据库校验；
@@ -63,3 +69,19 @@ LLM 输出无数字模板与结构化指标引用，`guard.normalize_candidates`
 确定性模板并标注 planning-assumptions-v1。决策编排以只读
 `llm_pareto_explanation` 轨迹步记录生成/回退；解释 API 从已落库
 AgentRun 读取候选，不接受客户端指标。真实模型未实测。
+
+3D-A 会话安全：澄清幂等键绑定内容哈希、version 条件更新乐观锁、
+128bit 会话 code、actor 归属一致性（非身份认证）、24h 过期、单进程
+限流（非分布式）。3D-B 预算与审计：RuntimeBudget 调用前原子预留、
+响应后结算、未知 usage/成本不记零、价格未知时真实 Provider
+fail-closed；`llm_call_records` 逐传输尝试持久化（reserved 调用前
+提交、审计写失败 fail-closed 不发调用、结算失败显式报错、预算拒绝
+attempt_no=0 落库），每日成本上限由审计表同库持久化统计（非分布式
+共识），审计不存 API Key/Prompt/用户原文/模型响应。预算并发保证仅
+覆盖单进程内共享 RuntimeBudget 实例。审计表三缺陷已修复
+（逐尝试独立结算、reserved TTL 恢复、每尝试日上限预检，本地
+328，e60a8a2）待负责人验收：验收前不进入重试治理（原始 Provider 内部重试尚未上移治理层、
+传输尝试预算尚不能完整统计内部重试、60s 总时限尚未覆盖内部全部
+重试与等待）、不推送 GitHub。真实模型未调用；Docker 镜像未实测
+（云端无 Docker），容器内无 ortools 时 Pareto 走 legacy 回退并标注，
+不宣称一键启动已验证。

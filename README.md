@@ -9,7 +9,7 @@
 BOM 环状依赖检测并阻止计算；数据问题明确报错，不伪造结果。
 无任何 LLM API Key 时核心业务可完整演示。
 
-## 当前状态（Phase 1-7 已完成，259 测试；5 天冲刺 2026-12-19 启动，目标 2026-12-24 交付）
+## 当前状态（V1.0 候选，产品阶段 A-D 完成，499 测试，本地未推）
 
 - 数据模型：工厂/产线/物料/多级 BOM/库存/供应商/采购订单（在途）/
   生产订单/替代料关系/审计日志（SQLAlchemy + SQLite）
@@ -48,7 +48,7 @@ BOM 环状依赖检测并阻止计算；数据问题明确报错，不伪造结�
   `/production-orders` `/materials` `/purchase-orders` `/exceptions`
   及上报/详情/analyze/transition/close/plans/generate
   `/bom/{code}/tree`，页面 `/` 与 `/dashboard`
-- 测试：259 passed，app 覆盖率 92%（见 TEST_REPORT.md）
+- 测试：499 passed、0 failed、0 skipped，app 覆盖率 92%（见 TEST_REPORT.md）；远程 CI 仍为已推送版本 #8（259 passed），本地 499 未推，两者不混算
 - 端到端演示脚本 `scripts/demo.py`：内存库跑通影响分析→延期模拟→
   Agent→方案→审批→执行（幂等）→回滚恢复，不改演示库
 
@@ -67,7 +67,8 @@ BOM 环状依赖检测并阻止计算；数据问题明确报错，不伪造结�
 ![处置方案对比](screenshots/dashboard-plans.png)
 
 截图为本地运行的真实页面，数据来自合成数据集（见上文）；方案截图为
-生成后的草稿状态。
+生成后的草稿状态。异常详情图为 SM-015 前版本（不含人工上报表单与
+决策分析面板），待有浏览器环境重截，不冒充当前界面。
 
 ## 快速开始
 
@@ -147,5 +148,62 @@ docs/DEMO.md（5 分钟演示路径与发布前待验证清单）
   落库决策运行读取，客户端不能提交自造指标。优化器回退候选不会
   被冒充为 Pareto 候选。
 - 解释标注 planning-assumptions-v1，风险参数不是真实概率；无 Key
-  使用模板回退。全部测试为 Mock/Null，真实模型未实测。3D 限流、
-  成本、前端与澄清会话硬化未实施。
+  使用模板回退。全部测试为 Mock/Null，真实模型未实测。
+
+## 阶段三 3D 会话安全与预算审计（SM-022～SM-026，本地未推）
+
+- 3D-A 会话安全（274）：澄清回答幂等键绑内容哈希、version 乐观锁、
+  128bit 会话 code、actor 归属一致性（非身份认证）、24h 过期、
+  单进程限流。3D-B-A 预算框架（291）：逻辑/尝试/修复/Token/输出/
+  总时限调用前原子预留、响应后结算，未知 usage 不记零。
+- 3D-B-B Token 与成本核算（309）：usage 规范化、版本化价格与单价
+  快照、未知成本记 None 不记零、价格未知对真实 Provider fail-closed；
+  估算成本非真实账单。3D-B 审计表（319）：`llm_call_records` 逐传输
+  尝试持久化、reserved 调用前提交、审计写失败 fail-closed、每日成本
+  上限由审计表持久化统计（同库共享，非分布式共识）；不存 API Key、
+  Prompt、用户原文或模型响应。
+- 边界：预算并发保证仅单进程内共享 RuntimeBudget 实例；原始 Provider
+  内部重试尚未上移治理层、60 秒总时限未覆盖内部全部重试与等待，
+  登记为重试治理子阶段，待负责人验收后处理。审计表三缺陷已修复（逐尝试独立结算、reserved TTL 恢复、
+  每尝试日上限预检，328；启动恢复扫描接线，331，e60a8a2）。全部 Mock/Fake，真实模型
+  未调用；本地 331 未推 GitHub，远程 CI #8 为 259，两者不混算。
+
+## V1.0 交付说明（阶段 D-4，2026-12-21）
+
+定位：AI 辅助的新能源汽车制造供应链异常分析与决策支持系统，面向供应链计划员、
+采购与经理。确定性计算（MRP/BOM/OR-Tools MILP Pareto）是核心；AI 只做自然语言
+异常抽取（确认后才入流程）、工具建议、澄清提问与 Pareto 取舍解释，不算库存/
+缺口/成本/交期/风险，不审批、执行或回滚。不是聊天机器人，不是真实企业生产系统。
+
+业务闭环：异常发现（系统检测+人工上报）→影响分析→物料缺口→方案生成
+（固定策略+Pareto）→方案比较→人工审批（职责分离、驳回原因必填回草稿）→
+执行（幂等键+请求指纹+乐观锁）→审计→回滚（快照补偿）。高风险操作均有
+二次确认弹窗并展示实时影响摘要。
+
+技术栈：Python 3.12、FastAPI、SQLAlchemy、SQLite（可经环境变量切换）、
+Pydantic、NetworkX、OR-Tools（可选，缺失时 Pareto 回退并标注）；前端为
+FastAPI 静态托管的原生 HTML/JS 单页（不是 React，无构建链、无 CDN）。
+
+启动：见上方快速开始。环境变量（均可选，无 Key 时核心闭环完整可用）：
+- `SUPPLYMIND_DATABASE_URL`：数据库连接，默认本地 SQLite 文件。
+- `SUPPLYMIND_LLM_API_KEY` / `SUPPLYMIND_LLM_BASE_URL` / `SUPPLYMIND_LLM_MODEL`：
+  OpenAI 兼容模型配置；不配置则 LLM 路径走确定性/模板回退并明确标注。
+- `SUPPLYMIND_LLM_*` 预算与治理参数（调用/尝试/Token/时限/成本上限等）、
+  `SUPPLYMIND_LLM_PRICING_CONFIG`、`SUPPLYMIND_LLM_RESERVED_TTL_S`：
+  见 `app/llm/budget.py`、`app/llm/usage.py`、`app/llm/audit.py`。
+密钥只从环境变量读取，不入库、不入审计、不写日志；`.env` 与 `*.db` 已 gitignore。
+
+测试：`.venv/bin/python -m pytest -q --cov=app`（499 passed、覆盖率 92%）。
+含完整业务闭环 API 回归（tests/test_stage_d4_closed_loop.py）、幂等并发
+（双线程/8 线程/双进程）、旧库迁移与四条 LLM 路径治理回归（Mock/Null）。
+
+已验证：新鲜数据库实际启动与 /health、旧数据库副本升级迁移（新表自动创建、
+原有行数不变）、完整闭环与边界（重复提交、权限、版本冲突、幂等重放、
+未批准执行/非法回滚拒绝）。
+未验证（如实标注，不包装）：Docker 镜像未实测（本环境无 Docker 命令，
+Dockerfile/compose 仅静态检查）；远程 GitHub Actions 未运行本地 499
+（未推送，远程 CI #8 为 259）；真实 LLM 未调用（全部 Mock/Null/模板回退）；
+PostgreSQL 并发未验证；阶段 C/D 界面四分辨率截图待有浏览器环境补齐
+（本环境 Chromium 被策略拦截，阶段 A/B 截图不冒充当前界面）。
+数据为合成数据，成本/交期/风险为 planning-assumptions-v1 规划假设，
+不是真实报价、费率或发生概率。

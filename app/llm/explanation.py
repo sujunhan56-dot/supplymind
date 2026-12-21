@@ -94,7 +94,7 @@ def explain_pareto_candidates(candidates: list[dict], *,
     started = time.monotonic()
     repair_error: str | None = None
     # One repair retry for schema/guard failures. Transport/provider
-    # errors fall back immediately; the provider owns bounded retries.
+    # errors fall back immediately; provider is single-transport.
     for attempt in range(2):
         messages = explanation_messages(
             trusted_candidates=rows,
@@ -102,9 +102,15 @@ def explain_pareto_candidates(candidates: list[dict], *,
             untrusted_context=untrusted_context,
             repair_error=repair_error)
         try:
+            # Schema repair is a new logical call; mark it so the
+            # budget framework counts it separately (bare providers
+            # without the flag keep the original signature).
+            repair_kw = ({"repair": attempt > 0}
+                         if getattr(provider, "supports_repair_flag",
+                                    False) else {})
             result = provider.complete_structured(
                 task="explain_pareto", messages=messages,
-                schema_name="ExplanationDraft")
+                schema_name="ExplanationDraft", **repair_kw)
             draft = ExplanationDraft(**result.payload)
             validate_generated_explanation(rows, draft)
             rendered = render_explanation(rows, draft)

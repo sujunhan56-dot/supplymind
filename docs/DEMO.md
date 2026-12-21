@@ -8,7 +8,7 @@ Python 引擎计算，规则 Agent 只做意图解析、不算库存/缺口；�
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q          # 期望：187 passed
+.venv/bin/python -m pytest -q          # 期望：331 passed（本地；远程 CI #8 为 259）
 .venv/bin/python scripts/demo.py       # 期望输出见下
 .venv/bin/uvicorn app.main:app         # Dashboard http://127.0.0.1:8000/
 ```
@@ -46,5 +46,6 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
       「镜像未实测」改为已验证并记录日期/版本。
 - [x] 界面截图（2026-12-19 产品化改造后重截）：工作台、异常详情、
       BOM 物料需求、处置方案四张，README 已引用，守卫测试防删除/断链。
-- [ ] GitHub 公开发布：等项目负责人确认后再推送；推送后确认
-      GitHub Actions CI 绿（当前 CI 配置已建、未实测）。
+- [ ] GitHub 推送本地 331：远程已至 3C（8f8d9d2，CI #8 259 passed）；
+      本地 3D-A 至审计表硬化 331 未推，等负责人验收后确认推送，推送后
+      核对 GitHub Actions CI 与本地数字一致。

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..models import AgentRun, AgentToolCall, Plan
 from .context import canonical_hash, snapshot_hash
+from .timeline import build_timeline
 
 
 def create_run(session: Session, *, case, playbook: str, version: str,
@@ -85,20 +86,7 @@ def run_to_dict(session: Session, run: AgentRun) -> dict:
         AgentToolCall.run_id == run.id).order_by(AgentToolCall.seq))
     plans = [p.code for p in session.scalars(select(Plan).where(
         Plan.agent_run_id == run.id).order_by(Plan.id))]
-    return {
-        "run_code": run.code, "status": run.status,
-        "playbook": run.playbook, "playbook_version": run.playbook_version,
-        "actor": run.actor,
-        "input_context": json.loads(run.input_context or "{}"),
-        "context_hash": run.context_hash,
-        "snapshot_hash": run.snapshot_hash,
-        "strategy_params": json.loads(run.strategy_params or "{}"),
-        "conclusion": json.loads(run.conclusion or "{}"),
-        "error_code": run.error_code, "error_detail": run.error_detail,
-        "tool_call_count": run.tool_call_count,
-        "duration_ms": run.duration_ms,
-        "plan_codes": plans,
-        "trace": [{
+    trace = [{
             "seq": c.seq, "tool": c.tool_name, "tool_version": c.tool_version,
             "permission": c.permission,
             "input": json.loads(c.input_json or "{}"),
@@ -107,7 +95,23 @@ def run_to_dict(session: Session, run: AgentRun) -> dict:
             "output_hash": c.output_hash, "status": c.status,
             "decision_reason": c.decision_reason,
             "error_code": c.error_code, "duration_ms": c.duration_ms,
-        } for c in calls],
+        } for c in calls]
+    conclusion = json.loads(run.conclusion or "{}")
+    return {
+        "run_code": run.code, "status": run.status,
+        "playbook": run.playbook, "playbook_version": run.playbook_version,
+        "actor": run.actor,
+        "input_context": json.loads(run.input_context or "{}"),
+        "context_hash": run.context_hash,
+        "snapshot_hash": run.snapshot_hash,
+        "strategy_params": json.loads(run.strategy_params or "{}"),
+        "conclusion": conclusion,
+        "error_code": run.error_code, "error_detail": run.error_detail,
+        "tool_call_count": run.tool_call_count,
+        "duration_ms": run.duration_ms,
+        "plan_codes": plans,
+        "trace": trace,
+        "timeline": build_timeline(trace, conclusion, run.status),
         "created_at": run.created_at.isoformat() if run.created_at else None,
         "finished_at": run.finished_at.isoformat() if run.finished_at else None,
     }
