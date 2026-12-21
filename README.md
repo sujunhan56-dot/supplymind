@@ -9,7 +9,7 @@
 BOM 环状依赖检测并阻止计算；数据问题明确报错，不伪造结果。
 无任何 LLM API Key 时核心业务可完整演示。
 
-## 当前状态（V1.0 候选，产品阶段 A-D 完成，499 测试，本地未推）
+## 当前状态（V1.0 候选，产品阶段 A-D 完成，499 测试，已推送 GitHub，CI #9 成功）
 
 - 数据模型：工厂/产线/物料/多级 BOM/库存/供应商/采购订单（在途）/
   生产订单/替代料关系/审计日志（SQLAlchemy + SQLite）
@@ -48,7 +48,7 @@ BOM 环状依赖检测并阻止计算；数据问题明确报错，不伪造结�
   `/production-orders` `/materials` `/purchase-orders` `/exceptions`
   及上报/详情/analyze/transition/close/plans/generate
   `/bom/{code}/tree`，页面 `/` 与 `/dashboard`
-- 测试：499 passed、0 failed、0 skipped，app 覆盖率 92%（见 TEST_REPORT.md）；远程 CI 仍为已推送版本 #8（259 passed），本地 499 未推，两者不混算
+- 测试：本地 499 passed、0 failed、0 skipped，app 覆盖率 92%（见 TEST_REPORT.md）；已推送 GitHub main（524aa41），远程 CI #9 已完成且 Success（https://github.com/sujunhan56-dot/supplymind/actions/runs/50739205770）；远程日志具体 passed 数未取得，不以本地 499 冒充远程数
 - 端到端演示脚本 `scripts/demo.py`：内存库跑通影响分析→延期模拟→
   Agent→方案→审批→执行（幂等）→回滚恢复，不改演示库
 
@@ -150,7 +150,7 @@ docs/DEMO.md（5 分钟演示路径与发布前待验证清单）
 - 解释标注 planning-assumptions-v1，风险参数不是真实概率；无 Key
   使用模板回退。全部测试为 Mock/Null，真实模型未实测。
 
-## 阶段三 3D 会话安全与预算审计（SM-022～SM-026，本地未推）
+## 阶段三 3D 会话安全与预算审计（SM-022～SM-026）
 
 - 3D-A 会话安全（274）：澄清回答幂等键绑内容哈希、version 乐观锁、
   128bit 会话 code、actor 归属一致性（非身份认证）、24h 过期、
@@ -162,11 +162,12 @@ docs/DEMO.md（5 分钟演示路径与发布前待验证清单）
   尝试持久化、reserved 调用前提交、审计写失败 fail-closed、每日成本
   上限由审计表持久化统计（同库共享，非分布式共识）；不存 API Key、
   Prompt、用户原文或模型响应。
-- 边界：预算并发保证仅单进程内共享 RuntimeBudget 实例；原始 Provider
-  内部重试尚未上移治理层、60 秒总时限未覆盖内部全部重试与等待，
-  登记为重试治理子阶段，待负责人验收后处理。审计表三缺陷已修复（逐尝试独立结算、reserved TTL 恢复、
-  每尝试日上限预检，328；启动恢复扫描接线，331，e60a8a2）。全部 Mock/Fake，真实模型
-  未调用；本地 331 未推 GitHub，远程 CI #8 为 259，两者不混算。
+- 边界：预算并发保证仅单进程内共享 RuntimeBudget 实例。审计表三缺陷已修复
+  （逐尝试独立结算、reserved TTL 恢复、每尝试日上限预检，328；启动恢复扫描
+  接线，331，e60a8a2）；其后统一重试治理（395）、60 秒共享总期限闭环（410）、
+  四路径回归与产品阶段 A-D 均已完成，当前本地 499 passed，已推送 GitHub
+  main（524aa41），远程 CI #9 Success；远程具体 passed 数未取得，不与本地混算。
+  全部 Mock/Fake，真实模型未调用。
 
 ## V1.0 交付说明（阶段 D-4，2026-12-21）
 
@@ -201,8 +202,9 @@ FastAPI 静态托管的原生 HTML/JS 单页（不是 React，无构建链、无
 原有行数不变）、完整闭环与边界（重复提交、权限、版本冲突、幂等重放、
 未批准执行/非法回滚拒绝）。
 未验证（如实标注，不包装）：Docker 镜像未实测（本环境无 Docker 命令，
-Dockerfile/compose 仅静态检查）；远程 GitHub Actions 未运行本地 499
-（未推送，远程 CI #8 为 259）；真实 LLM 未调用（全部 Mock/Null/模板回退）；
+Dockerfile/compose 仅静态检查）；远程 GitHub Actions CI #9 已对已推送提交
+524aa41 运行并 Success，但远程日志具体 passed 数/覆盖率未取得，不以本地
+499/92% 冒充；真实 LLM 未调用（全部 Mock/Null/模板回退）；
 PostgreSQL 并发未验证；阶段 C/D 界面四分辨率截图待有浏览器环境补齐
 （本环境 Chromium 被策略拦截，阶段 A/B 截图不冒充当前界面）。
 数据为合成数据，成本/交期/风险为 planning-assumptions-v1 规划假设，
